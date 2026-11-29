@@ -8,7 +8,7 @@ import { flowerMesh, SLOT_COUNT, type FlowerMesh } from './flora3d';
 import { customColors, customMesh, sketchMask, sketchMaskAt, PAD_MAX } from './customFlower';
 import { cleanDress, WRAP_DEFAULT_COLOR, type Dress } from './dress';
 import { mulberry32, seedFromFlowers } from './rng';
-import { DEFAULT_RIBBON, RIBBON, type RibbonId } from './ribbon';
+import { DEFAULT_RIBBON, ribbonTone, type RibbonId } from './ribbon';
 import type { ColorId, FlowerId, Placement } from './types';
 
 export type V3 = { x: number; y: number; z: number };
@@ -373,7 +373,7 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 	const STEM_TOP = hexToInt('#6ee882');
 	const LEAF_DARK = hexToInt('#36b457');
 	const LEAF_LIGHT = hexToInt('#8ae89f');
-	const tone = RIBBON[ribbon] ?? RIBBON[DEFAULT_RIBBON];
+	const tone = ribbonTone(ribbon);
 	const RIBBON_MID = tone.midInt;
 	const RIBBON_HI = tone.brightInt;
 

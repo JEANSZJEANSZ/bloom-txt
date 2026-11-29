@@ -118,7 +118,16 @@ const smooth = (a: number, b: number, t: number) => {
 
 export type FxHandle = ReturnType<typeof createFx>;
 
-export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; level?: () => number } = {}) {
+export function createFx(
+	canvas: HTMLCanvasElement,
+	opts: {
+		reduced?: boolean;
+		level?: () => number;
+		/** Offscreen use (video export): fixed size, no rAF — the caller drives `step(dt)`. */
+		manual?: { w: number; h: number; dpr: number };
+	} = {},
+) {
+	const manual = opts.manual ?? null;
 	const ctx = canvas.getContext('2d')!;
 	const reduced = !!opts.reduced;
 	const anchors = new Map<string, AnchorFn>();
@@ -147,6 +156,14 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 	const sizeBuckets = new Map<number, P[]>();
 
 	function resize() {
+		if (manual) {
+			w = manual.w;
+			h = manual.h;
+			dpr = manual.dpr;
+			canvas.width = Math.round(w * dpr);
+			canvas.height = Math.round(h * dpr);
+			return;
+		}
 		w = window.innerWidth;
 		h = window.innerHeight;
 		dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -162,6 +179,7 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 	}
 
 	function wake() {
+		if (manual) return;
 		if (!raf && !destroyed) {
 			last = 0;
 			raf = requestAnimationFrame(frame);
@@ -215,7 +233,7 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 	function crack(): Promise<void> {
 		crackT = now;
 		for (const p of ps) if (p.seal && p.ch !== ' ') p.ch = Math.random() < 0.5 ? '╱' : '╲';
-		return new Promise((r) => setTimeout(r, reduced ? 0 : 320));
+		return new Promise((r) => setTimeout(r, reduced || manual ? 0 : 320));
 	}
 
 	function sealPoint(): { x: number; y: number } {
@@ -520,6 +538,16 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 		if (destroyed) return;
 		const dt = last ? Math.min(0.05, (ts - last) / 1000) : 1 / 60;
 		last = ts;
+		render(dt);
+		if (busy() || waves.length) raf = requestAnimationFrame(frame);
+	}
+
+	/** One fixed time step (manual mode). */
+	function step(dt: number) {
+		if (!destroyed) render(dt);
+	}
+
+	function render(dt: number) {
 		now += dt;
 		rects.clear();
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -531,8 +559,6 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 		drawLetters(lvl);
 		drawPetals(dt);
 		checkDone();
-
-		if (busy() || waves.length) raf = requestAnimationFrame(frame);
 	}
 
 	function stepParticles(dt: number) {
@@ -849,10 +875,11 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 	function onResize() {
 		resize();
 	}
-	window.addEventListener('resize', onResize);
+	if (!manual) window.addEventListener('resize', onResize);
 	resize();
 
 	return {
+		step,
 		setAnchor(name: string, fn: AnchorFn) {
 			anchors.set(name, fn);
 		},

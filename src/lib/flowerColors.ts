@@ -1,5 +1,5 @@
 import { FLOWER_BY_ID } from './flowers';
-import { INKS, PETAL, resolveRoles } from './palette';
+import { INKS, petalOf, resolveRoles } from './palette';
 import { SLOT_COUNT } from './flora3d';
 import type { ColorId, FlowerId } from './types';
 
@@ -15,7 +15,7 @@ function mix(a: string, b: string, t: number): string {
 }
 
 /** Rich, saturated lily tones (crimson, peach, cream…) like real Asiatic lilies. */
-const LILY_TONE: Record<ColorId, string> = {
+const LILY_TONE: Record<string, string> = {
 	red: '#e3142e',
 	orange: '#ff8140',
 	yellow: '#ffdc2e',
@@ -29,7 +29,7 @@ const LILY_TONE: Record<ColorId, string> = {
 
 /** Base colors per mesh slot (throat, petal, tip, center, centerHot, filament, anther, sepal, speck). */
 export function resolveFlowerColors(id: FlowerId, color: ColorId): string[] {
-	const p = PETAL[color];
+	const p = petalOf(color);
 	const roles = resolveRoles(color, FLOWER_BY_ID[id].centerStyle);
 	let throat = mix(p.mid, p.dim, 0.6);
 	let speck = mix(p.dim, '#1a0a0a', 0.55);

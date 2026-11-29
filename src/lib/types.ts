@@ -15,7 +15,11 @@ export const LIMITS = {
 	critters: MAX_CRITTERS,
 } as const;
 
-export type ColorId =
+/** A free colour picked by hand: '#rrggbb' (lowercase). */
+export type HexColor = `#${string}`;
+/** A flower colour: one of the presets or a free '#rrggbb'. */
+export type ColorId = PresetColor | HexColor;
+export type PresetColor =
 	| 'red'
 	| 'orange'
 	| 'yellow'
@@ -126,7 +130,7 @@ export type Gift = {
  * [x, y, z] (hundredths), scale (percent) and spin (degrees). Hand-drawn
  * flowers use id `~N` (index into `cf`); older readers simply skip them.
  */
-export type FlowerTuple = [string, ColorId, ...number[]];
+export type FlowerTuple = [string, string, ...number[]];
 
 export type GiftPayload = {
 	v: 1;

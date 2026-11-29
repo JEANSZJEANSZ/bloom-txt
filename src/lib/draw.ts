@@ -99,6 +99,23 @@ export function drawGrid(
 	ctx.textBaseline = 'top';
 	ctx.textAlign = 'left';
 
+	// Light backdrops: solid blocks under surface cells (see SHADE above).
+	const blocks = bg.ink.mode === 'darken';
+	if (blocks) {
+		for (let y = 0; y < rows; y++) {
+			const row = grid[y];
+			for (let x = 0; x < cols; x++) {
+				const cell = row[x];
+				if (!cell || !FILL_KINDS.has(cell.kind)) continue;
+				ctx.fillStyle = bg.ink.css(cell.color);
+				const x0 = Math.round((padX + x * charW) * 4) / 4;
+				const x1 = Math.round((padX + (x + 1) * charW) * 4) / 4;
+				const y0 = Math.round((padY + y * lineHeight) * 4) / 4;
+				const y1 = Math.round((padY + (y + 1) * lineHeight) * 4) / 4;
+				ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+			}
+		}
+	}
 	// Batch by color: thousands of cells, but only a few hundred distinct shades.
 	batches.clear();
 	for (let y = 0; y < rows; y++) {
@@ -106,7 +123,8 @@ export function drawGrid(
 		for (let x = 0; x < cols; x++) {
 			const cell = row[x];
 			if (!cell) continue;
-			const ink = bg.ink.css(cell.color);
+			let ink = bg.ink.css(cell.color);
+			if (blocks && FILL_KINDS.has(cell.kind)) ink = `#${shadeOf(parseInt(ink.slice(1), 16)).toString(16).padStart(6, '0')}`;
 			let b = batches.get(ink);
 			if (!b) {
 				b = [];
@@ -240,6 +258,27 @@ function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number, 
 const FILL_KINDS = new Set(['flower', 'stem', 'leaf', 'critter']);
 
 /**
+ * Light / mid backdrops: a surface cell is laid down as a solid block of its
+ * (contrast-safe) ink and the glyph is carved into it in a deeper shade of
+ * the same hue. Thin strokes alone let the pale backdrop show through and
+ * optically wash every colour toward it; a full block keeps the cell's
+ * average colour at the ink's contrast. No alpha blending with the backdrop.
+ */
+const SHADE_K = 0.34;
+const SHADE = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+	const c = i / 255;
+	const l = (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)) * SHADE_K;
+	SHADE[i] = Math.round((l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055) * 255);
+}
+export function shadeOf(rgb: number): number {
+	return (SHADE[(rgb >> 16) & 255] << 16) | (SHADE[(rgb >> 8) & 255] << 8) | SHADE[rgb & 255];
+}
+export function isBlockCell(kind: string): boolean {
+	return FILL_KINDS.has(kind);
+}
+
+/**
  * Draw a dense grid via a glyph atlas. `pixelScale` is the backing-store scale
  * (device pixels per CSS pixel); it is capped so a frame stays cheap.
  */
@@ -267,7 +306,7 @@ export function drawGridFast(
 	const darken = ink.mode === 'darken';
 	// Surface fill strength: on light paper the (already darkened) ink fills a
 	// bit more so petals read as solid colour, glyphs carve texture on top.
-	const fillK = darken ? 0.55 : 0.45;
+	const fillK = 0.45;
 	const cw = Math.max(1, Math.ceil(charW * d));
 	const chh = Math.max(1, Math.ceil(lineHeight * d));
 	const a = getAtlas(fontSize * d, cw, chh, darken ? 700 : 600);
@@ -296,6 +335,11 @@ export function drawGridFast(
 			const b = rgb & 255;
 			const fill = FILL_KINDS.has(cell.kind);
 			const mask = glyphMask(a, cell.ch);
+			// On light backdrops: solid block of the ink, glyph carved in a deeper shade.
+			const block = darken && fill;
+			const gr = block ? SHADE[r] : r;
+			const gg = block ? SHADE[g] : g;
+			const gb = block ? SHADE[b] : b;
 			const yMax = Math.min(ySpan, H - y0);
 			const xMax = Math.min(xSpan, W - x0);
 			for (let yy = 0; yy < yMax; yy++) {
@@ -316,16 +360,20 @@ export function drawGridFast(
 						pg = (p >> 16) & 255;
 						pb = (p >> 8) & 255;
 					}
-					if (fill) {
+					if (block) {
+						pr = r;
+						pg = g;
+						pb = b;
+					} else if (fill) {
 						pr = pr * (1 - fillK) + r * fillK;
 						pg = pg * (1 - fillK) + g * fillK;
 						pb = pb * (1 - fillK) + b * fillK;
 					} else if (!al) continue;
 					if (al) {
 						const t = al / 255;
-						pr += (r - pr) * t;
-						pg += (g - pg) * t;
-						pb += (b - pb) * t;
+						pr += (gr - pr) * t;
+						pg += (gg - pg) * t;
+						pb += (gb - pb) * t;
 					}
 					px[o] = le
 						? (0xff000000 | ((pb & 255) << 16) | ((pg & 255) << 8) | (pr & 255)) >>> 0

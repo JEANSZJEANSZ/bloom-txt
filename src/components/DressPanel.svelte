@@ -14,6 +14,7 @@
 		type WrapStyle,
 	} from '../lib/dress';
 	import { sfx } from '../lib/sfx';
+	import ColorPick from './ColorPick.svelte';
 
 	let {
 		dress,
@@ -75,6 +76,12 @@
 					onclick={() => set({ bow2: c || undefined })}
 				></button>
 			{/each}
+			<ColorPick
+				value={dress.bow2 && !BOW2.includes(dress.bow2) ? dress.bow2 : ''}
+				seed={dress.bow2 || 'ff9cc8'}
+				label="Any colour for the tails and knot"
+				onchange={(c) => onchange({ ...dress, bow2: c })}
+			/>
 		</div>
 	</div>
 	<button type="button" class="cta" onclick={() => ondrawbow?.()}>✎ {dress.drawn ? 'Redraw my bow' : 'Draw my own bow'}</button>
@@ -106,6 +113,12 @@
 						onclick={() => set({ wrapC: c })}
 					></button>
 				{/each}
+				<ColorPick
+					value={dress.wrapC && !WRAPC.includes(dress.wrapC) ? dress.wrapC : ''}
+					seed={dress.wrapC ?? WRAP_DEFAULT_COLOR[wrap]}
+					label="Any colour for the paper"
+					onchange={(c) => onchange({ ...dress, wrapC: c })}
+				/>
 			</div>
 		</div>
 	{/if}

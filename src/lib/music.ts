@@ -351,3 +351,40 @@ export function playSong(id: TuneId, opts: { volume?: number; fadeIn?: number; d
 		},
 	};
 }
+
+/* -------------------------------------------------- YouTube song naming */
+
+const JUNK_TAG =
+	/\s*[([【]\s*(?:official\s*)?(?:hd\s*|hq\s*|4k\s*)?(?:music\s*video|lyric\s*video|lyrics?|audio|video|visuali[sz]er|mv|m\/v|live|performance\s*video|color\s*coded\s*lyrics|full\s*album|remaster(?:ed)?(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?|explicit|clean|hd|hq|4k)[^)\]】]*[)\]】]/gi;
+
+/** Strip "(Official Audio)", "[Lyrics]", "| Vevo", "#hashtags" and similar from a YouTube title. */
+export function cleanSongTitle(t: string): string {
+	let s = String(t ?? '').replace(/\s+/g, ' ').trim();
+	s = s.replace(/\s+#\S+/g, '');
+	s = s.replace(/\s*[|｜].*$/, '');
+	for (let k = 0; k < 3; k++) s = s.replace(JUNK_TAG, '');
+	s = s.replace(/\s*-\s*(?:official\s*)?(?:music\s*video|lyric\s*video|lyrics|audio|video)\s*$/i, '');
+	return s.replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim();
+}
+
+/** "TaylorSwiftVEVO" / "Adele - Topic" / "Official Hozier" → a readable artist name. */
+export function cleanArtist(a: string): string {
+	return String(a ?? '')
+		.replace(/\s*-\s*Topic$/i, '')
+		.replace(/VEVO$/i, '')
+		.replace(/\s*(?:official|music)?\s*(?:channel)?$/i, '')
+		.replace(/^official\s+/i, '')
+		.trim();
+}
+
+/**
+ * Split a YouTube video's title/author into what a music box should show.
+ * "Artist - Title (Official Audio)" → { artist: "Artist", title: "Title" };
+ * otherwise the channel name stands in for the artist.
+ */
+export function songMeta(title: string, author = ''): { title: string; artist: string } {
+	const clean = cleanSongTitle(title);
+	const m = /^(.{1,80}?)\s+[-–—~]\s+(.+)$/.exec(clean);
+	if (m) return { artist: m[1].trim(), title: m[2].replace(/^["“]|["”]$/g, '').trim() };
+	return { title: clean, artist: cleanArtist(author) };
+}

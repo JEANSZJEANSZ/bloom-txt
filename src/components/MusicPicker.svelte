@@ -11,6 +11,7 @@
 		parseTime,
 		parseYouTubeUrl,
 		playSong,
+		songMeta,
 		unlockAudio,
 		type Music,
 		type SongHandle,
@@ -35,6 +36,8 @@
 	let ytEnd = $state(initYt ? formatTime(initYt.end) : formatTime(YT_DEFAULT_CLIP));
 	let ytOpen = $state(!!initYt);
 	let ytPrev = $state(false);
+	let ytMeta = $state<{ title: string; artist: string } | null>(null);
+	let ytPlaying = $state(false);
 	let ytBox: HTMLDivElement | undefined = $state();
 	let ytH: YtClipHandle | null = null;
 	let ytNote = $state('');
@@ -78,6 +81,8 @@
 		const c = cleanClip(sSec, eSec);
 		const h = mountYouTubeClip(ytBox, parsed.id, c.start, c.end);
 		ytH = h;
+		h.onmeta = (m) => (ytMeta = songMeta(m.title, m.author));
+		h.onstate = (p) => (ytPlaying = p);
 		h.onerror = (code) => {
 			ytNote = code === 101 || code === 150 || code === 153 ? 'The owner blocks embedding — the gift will play Soft piano instead.' : 'This video can’t play — the gift will fall back to Soft piano.';
 		};
@@ -87,6 +92,7 @@
 		ytH?.stop();
 		ytH = null;
 		ytPrev = false;
+		ytPlaying = false;
 		ytBox?.replaceChildren();
 	}
 	function nudge(which: 's' | 'e', d: number) {
@@ -228,9 +234,15 @@
 			<button type="button" class="ytplay" onclick={previewYt} disabled={!parsed || !!ytErr} aria-pressed={ytPrev}>
 				{ytPrev ? '■ Stop preview' : '▶ Preview the clip'}
 			</button>
-			<div class="ytscreen" class:on={ytPrev}><div bind:this={ytBox}></div></div>
+			{#if ytPrev && !ytNote}
+				<p class="ytnow" role="status">
+					<span class="ic" aria-hidden="true">{ytPlaying ? '♪' : '…'}</span>
+					<span class="w"><b>{ytMeta?.title || 'loading the song…'}</b>{#if ytMeta?.artist}<i>{ytMeta.artist}</i>{/if}</span>
+				</p>
+			{/if}
+			<div bind:this={ytBox}></div>
 			{#if ytNote}<p class="err" role="status">{ytNote}</p>{/if}
-			<p class="fine">Plays in a small YouTube player on their page. If the video can’t be embedded, they hear Soft piano.</p>
+			<p class="fine">Plays inside the gift’s music box (the YouTube player stays hidden). If the video can’t be embedded, they hear Soft piano.</p>
 		</div>
 	{/if}
 	{#if err}<p class="err" role="status">{err}</p>{/if}
@@ -414,23 +426,47 @@
 		color: #14110f;
 	}
 	/* YouTube needs at least a 200×200 viewport. */
-	.ytscreen {
-		display: none;
+	.ytnow {
+		margin: 0;
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		padding: 0.4rem 0.5rem;
 		border: 2px solid #14110f;
+		background: #fffaf0;
+		color: #14110f;
+		box-shadow: 3px 3px 0 #ff5b2e;
+		min-width: 0;
+	}
+	.ytnow .ic {
+		flex: none;
+		width: 1.8rem;
+		height: 1.8rem;
+		display: grid;
+		place-items: center;
 		background: #14110f;
-		aspect-ratio: 16 / 9;
-		min-height: 200px;
+		color: #d7ff3d;
 	}
-	.ytscreen.on {
-		display: block;
+	.ytnow .w {
+		display: grid;
+		min-width: 0;
 	}
-	.ytscreen > div,
-	.ytscreen :global(iframe) {
-		width: 100%;
-		height: 100%;
-		min-height: 200px;
-		border: 0;
-		display: block;
+	.ytnow b,
+	.ytnow i {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.ytnow b {
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.ytnow i {
+		font-style: normal;
+		font-size: 0.66rem;
+		opacity: 0.7;
+		letter-spacing: 0.1em;
 	}
 	@media (max-width: 380px) {
 		.times {

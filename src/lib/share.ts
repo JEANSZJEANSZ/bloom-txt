@@ -12,9 +12,17 @@ import { LIMITS } from './types';
 
 const OCCASIONS: OccasionId[] = ['love', 'birthday', 'thanks', 'surprise', 'because'];
 
-function isColorId(v: unknown): v is ColorId {
-	return typeof v === 'string' && (COLOR_ORDER as string[]).includes(v);
+/**
+ * Colour field of a flower tuple: a preset name ('red') or a free colour,
+ * written as 6 hex digits without '#' to keep links short.
+ */
+function colorFrom(v: unknown): ColorId | null {
+	if (typeof v !== 'string') return null;
+	if ((COLOR_ORDER as string[]).includes(v)) return v as ColorId;
+	const h = v.replace(/^#/, '').toLowerCase();
+	return /^[0-9a-f]{6}$/.test(h) ? (`#${h}` as ColorId) : null;
 }
+const colorTo = (c: ColorId): string => (c.startsWith('#') ? c.slice(1) : c);
 
 function isOccasion(v: unknown): v is OccasionId {
 	return typeof v === 'string' && (OCCASIONS as string[]).includes(v);
@@ -92,7 +100,7 @@ export function toPayload(gift: Gift): GiftPayload {
 			}
 			id = `~${ix}`;
 		}
-		payload.f.push([id, p.color, ...transformTuple(p.t)]);
+		payload.f.push([id, colorTo(p.color), ...transformTuple(p.t)]);
 	}
 	if (pool.length) payload.cf = pool.map(encodeCustom);
 	if (critters.length) payload.c = critters;
@@ -100,7 +108,7 @@ export function toPayload(gift: Gift): GiftPayload {
 	const detail = clampDetail(gift.detail, DEFAULT_DETAIL);
 	if (detail !== DEFAULT_DETAIL) payload.d = detail;
 	const ribbon = ribbonOf(gift.ribbon);
-	if (ribbon !== DEFAULT_RIBBON) payload.b = ribbon;
+	if (ribbon !== DEFAULT_RIBBON) payload.b = colorTo(ribbon as ColorId);
 	const mu = encodeMusic(gift.music);
 	if (mu) payload.mu = mu;
 	if (isHex6(gift.bg)) payload.bg = gift.bg;
@@ -113,8 +121,10 @@ export function fromPayload(p: GiftPayload): Gift {
 	const customs = (Array.isArray(p.cf) ? p.cf : []).slice(0, MAX_CUSTOM_FLOWERS).map(decodeCustom);
 	const flowers: Placement[] = [];
 	for (const tuple of Array.isArray(p.f) ? p.f.slice(0, LIMITS.flowers) : []) {
-		if (!Array.isArray(tuple) || !isColorId(tuple[1])) continue;
-		const [id, color, ...rest] = tuple as FlowerTuple;
+		if (!Array.isArray(tuple)) continue;
+		const color = colorFrom(tuple[1]);
+		if (!color) continue;
+		const [id, , ...rest] = tuple as FlowerTuple;
 		const t = transformFrom(rest);
 		if (typeof id === 'string' && id.startsWith('~')) {
 			const custom = customs[Number(id.slice(1))];
@@ -147,7 +157,8 @@ export function fromPayload(p: GiftPayload): Gift {
 		const detail = clampDetail(p.d, DEFAULT_DETAIL);
 		if (detail !== DEFAULT_DETAIL) gift.detail = detail;
 	}
-	if (isRibbonId(p.b) && p.b !== DEFAULT_RIBBON) gift.ribbon = p.b;
+	const rb = typeof p.b === 'string' && /^[0-9a-fA-F]{6}$/.test(p.b) ? `#${p.b.toLowerCase()}` : p.b;
+	if (isRibbonId(rb) && rb !== DEFAULT_RIBBON) gift.ribbon = rb;
 	const music = decodeMusic(p.mu);
 	if (music.kind !== 'none') gift.music = music;
 	if (isHex6(p.bg)) gift.bg = p.bg;

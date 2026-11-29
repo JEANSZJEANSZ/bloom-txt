@@ -88,3 +88,33 @@ function hslToInt(h: number, s: number, l: number): number {
 	};
 	return (f(0) << 16) | (f(8) << 8) | f(4);
 }
+
+describe('light backdrops stay vivid, not grey', () => {
+	const hsl = (rgb: number) => {
+		const r = ((rgb >> 16) & 255) / 255;
+		const g = ((rgb >> 8) & 255) / 255;
+		const b = (rgb & 255) / 255;
+		const mx = Math.max(r, g, b);
+		const mn = Math.min(r, g, b);
+		const l = (mx + mn) / 2;
+		const s = mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1));
+		return { s, l };
+	};
+	for (const hex of ['cfe5ff', 'f1e9dc', 'ffd9e2', 'd5e4cc', 'b8f5d8', 'd7ff3d', 'ffa64d', 'ff8fc7']) {
+		it(`petal inks keep strong saturation on #${hex} and reach 4.5:1`, () => {
+			const ink = inkFor(hex);
+			expect(ink.mode).toBe('darken');
+			const bg = parseInt(hex, 16);
+			for (const p of Object.values(PETAL)) {
+				for (const c of [p.bright, p.mid]) {
+					const src = parseInt(c.slice(1), 16);
+					const chroma = Math.max((src >> 16) & 255, (src >> 8) & 255, src & 255) - Math.min((src >> 16) & 255, (src >> 8) & 255, src & 255);
+					if (chroma < 60) continue; // whites / greys stay neutral
+					const out = ink.rgb(src);
+					expect(contrastRatio(out, bg)).toBeGreaterThanOrEqual(4.5);
+					expect(hsl(out).s).toBeGreaterThan(0.45);
+				}
+			}
+		});
+	}
+});

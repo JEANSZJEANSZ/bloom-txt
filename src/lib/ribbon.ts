@@ -1,5 +1,5 @@
-import { COLOR_ORDER, PETAL } from './palette';
-import type { ColorId } from './types';
+import { COLOR_ORDER, isHexColor, PETAL, tonesFromHex } from './palette';
+import type { ColorId, HexColor, PresetColor } from './types';
 
 /** Flower colours plus a few extra ribbon-y tones. Default is the classic pink bow. */
 export type RibbonId = ColorId | 'cream' | 'gold' | 'black';
@@ -15,7 +15,7 @@ export type RibbonTone = {
 
 export const DEFAULT_RIBBON: RibbonId = 'pink';
 
-export const RIBBON_ORDER: RibbonId[] = [...COLOR_ORDER, 'cream', 'gold', 'black'];
+export const RIBBON_ORDER: PresetRibbon[] = [...COLOR_ORDER, 'cream', 'gold', 'black'];
 
 function hexToInt(hex: string): number {
 	return parseInt(hex.replace('#', ''), 16) | 0;
@@ -26,7 +26,8 @@ function tone(bright: string, mid: string, dim: string, name: string): RibbonTon
 }
 
 /** Pink keeps the original bow so older gifts do not change colour. */
-export const RIBBON: Record<RibbonId, RibbonTone> = {
+export type PresetRibbon = PresetColor | 'cream' | 'gold' | 'black';
+export const RIBBON: Record<PresetRibbon, RibbonTone> = {
 	red: tone(PETAL.red.bright, PETAL.red.mid, PETAL.red.dim, 'red'),
 	orange: tone(PETAL.orange.bright, PETAL.orange.mid, PETAL.orange.dim, 'orange'),
 	yellow: tone(PETAL.yellow.bright, PETAL.yellow.mid, PETAL.yellow.dim, 'yellow'),
@@ -42,7 +43,24 @@ export const RIBBON: Record<RibbonId, RibbonTone> = {
 };
 
 export function isRibbonId(v: unknown): v is RibbonId {
-	return typeof v === 'string' && v in RIBBON;
+	return typeof v === 'string' && (v in RIBBON || isHexColor(v));
+}
+
+const freeTones = new Map<string, RibbonTone>();
+/** Tone for any ribbon colour, preset or free '#rrggbb'. */
+export function ribbonTone(id: RibbonId | string): RibbonTone {
+	if (typeof id === 'string' && id in RIBBON) return RIBBON[id as PresetRibbon];
+	if (isHexColor(id)) {
+		let t = freeTones.get(id);
+		if (!t) {
+			const p = tonesFromHex(id as HexColor);
+			t = tone(p.bright, p.mid, p.dim, id);
+			if (freeTones.size > 64) freeTones.clear();
+			freeTones.set(id, t);
+		}
+		return t;
+	}
+	return RIBBON[DEFAULT_RIBBON as PresetRibbon];
 }
 
 export function ribbonOf(v: unknown): RibbonId {

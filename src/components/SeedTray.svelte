@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { FLOWERS } from '../lib/flowers';
-	import { COLOR_ORDER, PETAL } from '../lib/palette';
+	import { COLOR_ORDER, isHexColor, PETAL, petalOf } from '../lib/palette';
 	import { CUSTOM_BASE, nearestColorId, type CustomFlower } from '../lib/customFlower';
 	import { DEFAULT_STYLE } from '../lib/look';
 	import type { ColorId, FlowerId, Placement, RenderStyle } from '../lib/types';
 	import FlowerPreview from './FlowerPreview.svelte';
+	import ColorPick from './ColorPick.svelte';
 
 	let {
 		customs = [],
@@ -40,6 +41,7 @@
 
 	function down(e: PointerEvent, p: Placement) {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
+		if ((e.target as HTMLElement).closest('.dot, .forget, .pick, .cp')) return;
 		const el = e.currentTarget as HTMLElement;
 		press = { p, x: e.clientX, y: e.clientY, id: e.pointerId, el, grabbed: false };
 		// Keep receiving moves after a quick flick leaves the packet.
@@ -114,7 +116,19 @@
 				<FlowerPreview flower={p} label="" {renderStyle} width={pw} short={compact} spin={hover === 'c' + i} />
 				<span class="name"><em>Mine</em> no.{i + 1}</span>
 				{#if onforget}
-					<button type="button" class="forget" aria-label="Remove this drawing from the tray" onclick={() => onforget(i)}>×</button>
+					<button
+						type="button"
+						class="forget"
+						aria-label="Delete Mine no.{i + 1} (also removes it from the bouquet)"
+						title="Delete this drawing"
+						onpointerdown={(e) => e.stopPropagation()}
+						onpointerup={(e) => e.stopPropagation()}
+						onkeydown={(e) => e.stopPropagation()}
+						onclick={(e) => {
+							e.stopPropagation();
+							onforget(i);
+						}}>×</button
+					>
 				{/if}
 			</div>
 		{/each}
@@ -124,8 +138,8 @@
 				class="packet"
 				role="button"
 				tabindex="0"
-				aria-label="{f.name}, {PETAL[colors[f.id]].name}. Enter to add."
-				style:--tint={PETAL[colors[f.id]].mid}
+				aria-label="{f.name}, {petalOf(colors[f.id]).name}. Enter to add."
+				style:--tint={petalOf(colors[f.id]).mid}
 				onpointerdown={(e) => down(e, p)}
 				onpointermove={moveP}
 				onpointerup={(e) => upP(e, p)}
@@ -155,6 +169,13 @@
 							}}
 						></button>
 					{/each}
+					<ColorPick
+						size="sm"
+						value={isHexColor(colors[f.id]) ? colors[f.id].slice(1) : ''}
+						seed={petalOf(colors[f.id]).mid.slice(1)}
+						label="Any colour for {f.name}"
+						onchange={(h) => (colors[f.id] = `#${h}`)}
+					/>
 				</span>
 			</div>
 		{/each}
@@ -306,13 +327,30 @@
 	}
 	.forget {
 		position: absolute;
-		top: 0.1rem;
-		right: 0.2rem;
-		border: 0;
-		background: transparent;
-		font-size: 1.1rem;
+		z-index: 3;
+		top: -2px;
+		right: -2px;
+		width: 30px;
+		height: 30px;
+		display: grid;
+		place-items: center;
+		padding: 0;
+		border: 2px solid var(--s-ink);
+		background: var(--s-paper);
+		font: 700 1rem/1 var(--mono);
 		cursor: pointer;
 		color: var(--s-ink);
+		touch-action: manipulation;
+	}
+	.forget:hover,
+	.forget:focus-visible {
+		background: var(--s-accent);
+	}
+	/* a 44px hit area on touch without a bigger glyph */
+	.forget::before {
+		content: '';
+		position: absolute;
+		inset: -8px;
 	}
 	@media (max-width: 760px) {
 		.arrow {

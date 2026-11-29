@@ -7,6 +7,7 @@
 import { disc, OPEN_KEYS, SLOT_CENTER, SLOT_COUNT, SLOT_PETAL, SLOT_SEPAL, SLOT_THROAT, SLOT_TIP, type FlowerMesh } from './flora3d';
 import { COLOR_ORDER, PETAL } from './palette';
 import { hashString } from './rng';
+import { hexHsl, hslHex } from './backdrop';
 import type { ColorId, ColorRole } from './types';
 
 /** Pad coordinates are integers 0..PAD_MAX on both axes; the flower centre is the pad centre. */
@@ -962,4 +963,25 @@ export function customRetroFrames(c: CustomFlower, frames: number): { art: strin
 /** Stable small hash for seeding layout jitter. */
 export function customSeed(c: CustomFlower): number {
 	return hashString(customKey(c));
+}
+
+/**
+ * Tint a drawn flower toward `hex` (6 hex, no '#'): the petal ink becomes
+ * exactly `hex`; every other ink keeps its offset from the petal in hue,
+ * saturation ratio and lightness, so the drawing's shading survives.
+ */
+export function tintCustom(c: CustomFlower, hex: string): CustomFlower {
+	const target = hex.toLowerCase();
+	const P = hexHsl(c.petal);
+	const T = hexHsl(target);
+	const dh = T.h - P.h;
+	const sk = P.s > 0.04 ? T.s / P.s : 1;
+	const dl = T.l - P.l;
+	const cl = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+	return mapCustomColors(c, (h) => {
+		if (h.toLowerCase() === c.petal.toLowerCase()) return target;
+		const X = hexHsl(h);
+		const s = P.s > 0.04 ? cl(X.s * sk, 0, 1) : cl(Math.max(X.s, T.s * 0.8), 0, 1);
+		return hslHex((((X.h + dh) % 360) + 360) % 360, s, cl(X.l + dl, 0.06, 0.96));
+	});
 }

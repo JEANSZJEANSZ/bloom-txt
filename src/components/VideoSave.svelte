@@ -1,19 +1,17 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import type { Gift } from '../lib/types';
-	import { extFor, recordGiftVideo, totalDuration, videoSupport, type RecordHandle } from '../lib/videoExport';
+	import { extFor, loadVideoFonts, recordGiftVideo, videoDuration, videoSupport, type RecordHandle } from '../lib/videoExport';
 
 	let { gift }: { gift: Gift } = $props();
 
-	let format = $state<'vertical' | 'square'>('vertical');
 	let busy = $state(false);
 	let progress = $state(0);
 	let file = $state<File | null>(null);
 	let url = $state('');
 	let msg = $state('');
-	let note = $state('');
 	let rec: RecordHandle | null = null;
-	const secs = $derived(Math.round(totalDuration(!!gift.letter.message?.trim())));
+	const secs = $derived(Math.round(videoDuration(gift)));
 	const bar = $derived.by(() => {
 		const n = 16;
 		const k = Math.round(progress * n);
@@ -41,9 +39,10 @@
 		progress = 0;
 		try {
 			await document.fonts?.ready;
-			rec = recordGiftVideo(gift, { format, light, mime: sup.mime, onprogress: (u) => (progress = u) });
-			note = rec.songNote;
+			await loadVideoFonts();
+			rec = recordGiftVideo(gift, { light, mime: sup.mime, onprogress: (u) => (progress = u) });
 			const blob = await rec.done;
+			(window as unknown as { __bloomVideo?: unknown }).__bloomVideo = { ...rec.stats, duration: rec.duration, fps: rec.fps, mime: rec.mime };
 			const name = `bloom-${(gift.letter.to || 'bouquet').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bouquet'}.${extFor(sup.mime)}`;
 			file = new File([blob], name, { type: blob.type });
 			url = URL.createObjectURL(blob);
@@ -77,10 +76,7 @@
 <div class="vid">
 	<div class="head">
 		<span class="k">◉ save as video</span>
-		<div class="fmt" role="radiogroup" aria-label="Video shape">
-			<button type="button" role="radio" aria-checked={format === 'vertical'} class:on={format === 'vertical'} disabled={busy} onclick={() => (format = 'vertical')}>▯ 9:16</button>
-			<button type="button" role="radio" aria-checked={format === 'square'} class:on={format === 'square'} disabled={busy} onclick={() => (format = 'square')}>□ 1:1</button>
-		</div>
+		<span class="k dim">9:16 · the reveal, as they saw it</span>
 	</div>
 	{#if busy}
 		<p class="prog" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} aria-label="Recording the video">
@@ -96,7 +92,6 @@
 	{:else}
 		<button type="button" class="b" onclick={make}>◉ Make a {secs}s video</button>
 	{/if}
-	{#if note}<p class="note">{note}</p>{/if}
 	{#if msg}<p class="note err" role="status">{msg}</p>{/if}
 </div>
 
@@ -141,24 +136,8 @@
 		color: #ffb199;
 		opacity: 1;
 	}
-	.fmt {
-		display: flex;
-		border: 2px solid #f1e9dc;
-	}
-	.fmt button {
-		font-family: var(--mono);
-		font-size: 0.7rem;
-		background: transparent;
-		color: #f1e9dc;
-		border: 0;
-		min-height: 44px;
-		min-width: 64px;
-		padding: 0 0.6rem;
-		cursor: pointer;
-	}
-	.fmt button.on {
-		background: #f1e9dc;
-		color: #14110f;
+	.dim {
+		opacity: 0.6;
 	}
 	.row {
 		display: flex;
@@ -188,8 +167,7 @@
 		border-color: #f1e9dc;
 		box-shadow: none;
 	}
-	.b:focus-visible,
-	.fmt button:focus-visible {
+	.b:focus-visible {
 		outline: 2px solid #d7ff3d;
 		outline-offset: 2px;
 	}

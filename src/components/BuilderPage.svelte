@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { DEFAULT_CRITTERS, DEFAULT_FLOWERS, EMPTY_LETTER } from '../lib/defaults';
 	import { FLOWER_BY_ID } from '../lib/flowers';
-	import { COLOR_ORDER, PETAL } from '../lib/palette';
+	import { COLOR_ORDER, isHexColor, isPresetColor, PETAL, petalOf } from '../lib/palette';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { giftHash, giftUrl } from '../lib/share';
 	import { surpriseBouquet, surpriseCritters } from '../lib/surprise';
@@ -19,6 +19,7 @@
 		nearestColorId,
 		CUSTOM_BASE,
 		mapCustomColors,
+		tintCustom,
 		type CustomFlower,
 	} from '../lib/customFlower';
 	import { cleanDecoText, cleanDress, DECO_META, MAX_DECOS, type Deco, type DecoId, type DrawnBow, type Dress } from '../lib/dressUi';
@@ -26,6 +27,7 @@
 	import { isMuted, onMuteChange, setMuted, sfx } from '../lib/sfx';
 	import {
 		LIMITS,
+		type ColorId,
 		type CritterId,
 		type CritterPlacement,
 		type FlowerTransform,
@@ -47,6 +49,9 @@
 	import BowSketch from './BowSketch.svelte';
 	import DressPanel from './DressPanel.svelte';
 	import FlowerPreview from './FlowerPreview.svelte';
+	import PctInput from './PctInput.svelte';
+	import ColorPick from './ColorPick.svelte';
+	import { forgetSketch } from '../lib/forgetSketch';
 
 	const DRAFT_KEY = 'bloom-txt:draft';
 
@@ -64,7 +69,7 @@
 		const out: Placement[] = [];
 		for (const r of raw) {
 			const f = r as Placement;
-			if (!f || typeof f !== 'object' || !FLOWER_BY_ID[f.id] || !PETAL[f.color]) continue;
+			if (!f || typeof f !== 'object' || !FLOWER_BY_ID[f.id] || !(isPresetColor(f.color) || isHexColor(f.color))) continue;
 			const p: Placement = { id: f.id, color: f.color };
 			if (f.custom) {
 				const c = cleanCustom(f.custom);
@@ -271,10 +276,39 @@
 	/* -------------------------------------------------------------- status */
 
 	let statusTimer = 0;
+	/** Undo for the last removed drawing (the tray isn't part of the edit history). */
+	let forgetUndo = $state<{ sketches: CustomFlower[]; flowers: Placement[] } | null>(null);
+	function forgetDrawing(i: number) {
+		const r = forgetSketch(sketches, $state.snapshot(flowers) as Placement[], i);
+		if (r.sketches === sketches) return;
+		sketches = r.sketches;
+		if (r.removed) {
+			selected = -1;
+			commit(() => (flowers = r.flowers));
+		}
+		sfx('thud');
+		flash(`Removed Mine no.${i + 1}${r.removed ? ` and ${r.removed === 1 ? 'its flower' : `${r.removed} flowers`} from the bouquet` : ''}`, 6000);
+		forgetUndo = r.undo;
+	}
+	function undoForget() {
+		const u = forgetUndo;
+		if (!u) return;
+		forgetUndo = null;
+		sketches = u.sketches;
+		commit(() => (flowers = u.flowers));
+		status = '';
+		sfx('pop', 1.1);
+		flash('Drawing restored');
+	}
+
 	function flash(msg: string, ms = 2400) {
+		if (!msg.startsWith('Removed Mine')) forgetUndo = null;
 		status = msg;
 		clearTimeout(statusTimer);
-		statusTimer = window.setTimeout(() => (status = ''), ms);
+		statusTimer = window.setTimeout(() => {
+			status = '';
+			forgetUndo = null;
+		}, ms);
 	}
 
 	/* ---------------------------------------------------------------- edit */
@@ -369,7 +403,7 @@
 				const custom = mapCustomColors(f.custom, shift);
 				flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(custom.petal) } : x));
 			} else {
-				const k = COLOR_ORDER.indexOf(f.color);
+				const k = COLOR_ORDER.indexOf(f.color as (typeof COLOR_ORDER)[number]);
 				const color = COLOR_ORDER[(k + dir + COLOR_ORDER.length) % COLOR_ORDER.length];
 				flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
 			}
@@ -377,13 +411,27 @@
 		sfx('pluck', 1 + dir * 0.1);
 	}
 
-	function setColor(i: number, color: (typeof COLOR_ORDER)[number]) {
+	/** Free colour for a preset-shape flower ('rrggbb'). */
+	function setFreeColor(i: number, hex: string) {
+		setColor(i, `#${hex}`, false);
+	}
+	let tintBase: { i: number; from: CustomFlower; made: CustomFlower | null } | null = null;
+	/** Tint a drawn flower: its petal ink becomes `hex`; other inks follow the same hue / light shift. */
+	function tintDrawn(i: number, hex: string) {
+		const f = flowers[i];
+		if (!f?.custom) return;
+		if (!tintBase || tintBase.i !== i || tintBase.made !== f.custom) tintBase = { i, from: f.custom, made: null };
+		const custom = tintCustom(tintBase.from, hex);
+		tintBase.made = custom;
+		flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(custom.petal) } : x));
+	}
+	function setColor(i: number, color: ColorId, pluck = true) {
 		const f = flowers[i];
 		if (!f || f.custom) return;
 		commit(() => {
 			flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
 		});
-		sfx('pluck');
+		if (pluck) sfx('pluck');
 	}
 
 	function nudge(i: number, dx: number, dy: number, ds = 1, dr = 0) {
@@ -549,7 +597,7 @@
 	}
 	function burstSoon(i: number, at?: { x: number; y: number }) {
 		const f = flowers[i];
-		const color = f?.custom ? `#${f.custom.petal}` : f ? PETAL[f.color].mid : '#ff5b2e';
+		const color = f?.custom ? `#${f.custom.petal}` : f ? petalOf(f.color).mid : '#ff5b2e';
 		if (at) burst(at.x, at.y, color);
 		requestAnimationFrame(() =>
 			requestAnimationFrame(() => {
@@ -906,7 +954,7 @@
 		return f.custom ? 'Hand-drawn' : FLOWER_BY_ID[f.id].name;
 	}
 	function flowerHex(f: Placement) {
-		return f.custom ? `#${f.custom.petal}` : PETAL[f.color].mid;
+		return f.custom ? `#${f.custom.petal}` : petalOf(f.color).mid;
 	}
 </script>
 
@@ -1061,10 +1109,16 @@
 								onclick={() => setDeco(selDeco, { ...selD, c })}
 							></button>
 						{/each}
+						<ColorPick
+							value={DECO_SWATCHES.includes(selD.c ?? DECO_META[selD.id].color) ? '' : (selD.c ?? '')}
+							seed={selD.c ?? DECO_META[selD.id].color}
+							label="Any colour for this decoration"
+							onchange={(c) => setDeco(selDeco, { ...selD, c })}
+						/>
 					</div>
 					<div class="irow">
 						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
-						<span class="pct">{Math.round((selD.s ?? 1) * 100)}%</span>
+						<PctInput value={selD.s ?? 1} min={0.5} max={2} label="Decoration size" onchange={(v) => nudgeDeco(selDeco, 0, 0, v / (selD.s ?? 1))} />
 						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1.1)} aria-label="Bigger">+</button>
 						<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}) })} aria-label="Reset position" title="Back to its spot">⌂</button>
 						<button type="button" onclick={() => dupDeco(selDeco)} aria-label="Duplicate">×2</button>
@@ -1079,6 +1133,7 @@
 						<div class="irow">
 							<button type="button" onclick={() => recolor(selected, -1)} aria-label="Shift hue back">◐</button>
 							<button type="button" onclick={() => recolor(selected, 1)} aria-label="Shift hue forward">◑</button>
+							<ColorPick value={sel.custom.petal} label="Tint this drawn flower" onchange={(h) => tintDrawn(selected, h)} />
 							<button type="button" onclick={() => (drawing = { edit: selected })}>Redraw</button>
 						</div>
 					{:else}
@@ -1092,11 +1147,17 @@
 									onclick={() => setColor(selected, c)}
 								></button>
 							{/each}
+							<ColorPick
+								value={isHexColor(sel.color) ? sel.color.slice(1) : ''}
+								seed={petalOf(sel.color).mid.slice(1)}
+								label="Any colour for this flower"
+								onchange={(h) => setFreeColor(selected, h)}
+							/>
 						</div>
 					{/if}
 					<div class="irow">
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
-						<span class="pct">{Math.round((sel.t?.s ?? 1) * 100)}%</span>
+						<PctInput value={sel.t?.s ?? 1} min={0.5} max={1.8} label="Flower size" onchange={(v) => nudge(selected, 0, 0, v / (sel.t?.s ?? 1))} />
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger">+</button>
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲</button>
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳</button>
@@ -1121,7 +1182,7 @@
 		{/if}
 
 		{#if status}
-			<p class="toast" role="status">{status}</p>
+			<p class="toast" class:act={!!forgetUndo} role="status">{status}{#if forgetUndo} <button type="button" class="undo" onclick={undoForget}>↶ Undo</button>{/if}</p>
 		{/if}
 		</div>
 
@@ -1134,7 +1195,7 @@
 					{onpick}
 					{ongrab}
 					ondraw={() => (drawing = {})}
-					onforget={(i) => (sketches = sketches.filter((_, j) => j !== i))}
+					onforget={forgetDrawing}
 				/>
 			</div>
 		{/if}
@@ -1163,7 +1224,7 @@
 					{onpick}
 					{ongrab}
 					ondraw={() => (drawing = {})}
-					onforget={(i) => (sketches = sketches.filter((_, j) => j !== i))}
+					onforget={forgetDrawing}
 				/>
 			</div>
 			<nav class="tabs" aria-label="Studio chapters">
@@ -1497,6 +1558,9 @@
 		background: var(--s-accent);
 		color: var(--s-ink);
 	}
+	.irow.dots {
+		flex-wrap: wrap;
+	}
 	.irow.dots button {
 		min-width: 0;
 		width: 1.15rem;
@@ -1506,12 +1570,6 @@
 	}
 	.irow.dots button.on {
 		box-shadow: 0 0 0 2px var(--s-paper), 0 0 0 3.5px var(--s-ink);
-	}
-	.pct {
-		font-family: var(--mono);
-		font-size: 0.72rem;
-		min-width: 2.6rem;
-		text-align: center;
 	}
 
 	/* -------------------------------------------------------------- empty */
@@ -1642,6 +1700,22 @@
 		font-size: 0.8rem;
 		overflow-wrap: anywhere;
 		animation: pop 0.25s var(--ease-out);
+	}
+	.toast .undo {
+		margin-left: 0.5rem;
+		font: inherit;
+		font-weight: 700;
+		background: var(--s-ink);
+		color: var(--s-acid);
+		border: 2px solid var(--s-ink);
+		padding: 0.15rem 0.55rem;
+		min-height: 32px;
+		cursor: pointer;
+	}
+	@media (pointer: coarse) {
+		.toast .undo {
+			min-height: 44px;
+		}
 	}
 
 	/* ------------------------------------------------------------- drawer */

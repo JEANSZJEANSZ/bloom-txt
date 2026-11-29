@@ -106,8 +106,19 @@ async function receiver(label, dev, tok, throttle = false) {
 	const phase = await page.evaluate(() => document.querySelector('.page')?.getAttribute('data-phase'));
 	const small = await smallTargets(page, '.keep button, .keep a, .top button, .vid button, .deck button, .skip');
 	const yt = await page.evaluate(() => {
-		const d = document.querySelector('.deck .screen')?.getBoundingClientRect();
-		return d ? { w: Math.round(d.width), h: Math.round(d.height), iframe: !!document.querySelector('.deck iframe'), name: document.querySelector('.deck .name')?.textContent } : null;
+		const deck = document.querySelector('.deck');
+		if (!deck) return null;
+		const d = deck.getBoundingClientRect();
+		const f = document.querySelector('.deck iframe');
+		const fr = f?.getBoundingClientRect();
+		const hostCs = f ? getComputedStyle(f.parentElement) : null;
+		return {
+			deck: [Math.round(d.width), Math.round(d.height)],
+			iframe: fr ? [Math.round(fr.width), Math.round(fr.height), hostCs.opacity, hostCs.pointerEvents, hostCs.display, hostCs.position] : null,
+			title: document.querySelector('.deck .title')?.textContent,
+			artist: document.querySelector('.deck .artist')?.textContent,
+			tape: document.querySelector('.deck .tape')?.textContent?.replace(/\s+/g, ' '),
+		};
 	});
 	const safe = await page.evaluate(() => getComputedStyle(document.querySelector('.top')).paddingTop);
 	console.log(label, JSON.stringify({ gate, bloom, letter, phase, overflow, p50: pct(0.5), p95: pct(0.95), small, yt, topPad: safe }));

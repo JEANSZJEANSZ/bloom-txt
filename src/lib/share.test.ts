@@ -692,3 +692,15 @@ describe('stem depth vs petals', () => {
 		}
 	});
 });
+
+import { songMeta, cleanSongTitle } from './music';
+describe('YouTube song naming', () => {
+	it('splits Artist - Title and strips junk', () => {
+		expect(songMeta('Rick Astley - Never Gonna Give You Up (Official Music Video)', 'Rick Astley')).toEqual({ artist: 'Rick Astley', title: 'Never Gonna Give You Up' });
+		expect(songMeta('Hozier - Too Sweet (Official Audio) [4K]', 'HozierVEVO')).toEqual({ artist: 'Hozier', title: 'Too Sweet' });
+		expect(songMeta('NewJeans (뉴진스) – Ditto | Official MV', 'HYBE LABELS')).toEqual({ artist: 'NewJeans (뉴진스)', title: 'Ditto' });
+		expect(songMeta('Clair de Lune', 'Claude Debussy - Topic')).toEqual({ title: 'Clair de Lune', artist: 'Claude Debussy' });
+		expect(songMeta('Blinding Lights (Lyrics)', 'TheWeekndVEVO')).toEqual({ title: 'Blinding Lights', artist: 'TheWeeknd' });
+		expect(cleanSongTitle('Song Name - Lyrics #shorts')).toBe('Song Name');
+	});
+});

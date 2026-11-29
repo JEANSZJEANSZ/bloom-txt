@@ -1,6 +1,6 @@
 import { colorsFor, FLOWER_BY_ID, roleFor } from './flowers';
 import { INKS, STEM } from './palette';
-import { DEFAULT_RIBBON, RIBBON, type RibbonId } from './ribbon';
+import { DEFAULT_RIBBON, ribbonTone, type RibbonId } from './ribbon';
 import { mulberry32, seedFromFlowers } from './rng';
 import type { ColorId, ColorRole, FlowerId, Placement } from './types';
 import { customRetroFrames, customRoles } from './customFlower';
@@ -114,7 +114,7 @@ function addStem(
 
 /** A tied ribbon at the gathered waist. (No roots.) */
 function addRibbon(points: ScenePoint[], ribbon: RibbonId = DEFAULT_RIBBON) {
-	const tone = RIBBON[ribbon] ?? RIBBON[DEFAULT_RIBBON];
+	const tone = ribbonTone(ribbon);
 	push(points, 0.09, 0.02, 0.02, '~', tone.mid, 'leaf', { along: 0, stemId: -1, phase: 0 });
 	push(points, -0.09, 0.02, -0.02, '~', tone.mid, 'leaf', { along: 0, stemId: -1, phase: 1 });
 	push(points, 0.05, 0, 0.05, '>', tone.dim, 'leaf', { along: 0, stemId: -1, phase: 2 });

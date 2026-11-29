@@ -26,6 +26,7 @@
 	import { renderBouquet } from '../lib/render';
 	import { sfx } from '../lib/sfx';
 	import type { Placement } from '../lib/types';
+	import ColorPick from './ColorPick.svelte';
 
 	let {
 		initial,
@@ -771,6 +772,15 @@
 						{#each layer === 'petal' ? PETALS : CENTERS as p (p)}
 							<button type="button" class:on={ink === p} style:--c="#{p}" aria-label="Ink #{p}" onclick={() => pickSwatch(p)}></button>
 						{/each}
+						<ColorPick
+							value={(layer === 'petal' ? PETALS : CENTERS).includes(ink) ? '' : ink}
+							seed={ink}
+							label="Any ink colour"
+							onchange={(h) => {
+								setInk(h);
+								hue = Math.round(hexHsl(h).h);
+							}}
+						/>
 					</div>
 					<input
 						class="hue"

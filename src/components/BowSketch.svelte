@@ -9,6 +9,7 @@
 	import type { RibbonId } from '../lib/ribbon';
 	import { sfx } from '../lib/sfx';
 	import type { Placement } from '../lib/types';
+	import ColorPick from './ColorPick.svelte';
 
 	let {
 		initial,
@@ -357,6 +358,15 @@
 						{#each INKS as p (p)}
 							<button type="button" class:on={ink === p} style:--c="#{p}" aria-label="Ink #{p}" onclick={() => setInk(p)}></button>
 						{/each}
+						<ColorPick
+							value={INKS.includes(ink) ? '' : ink}
+							seed={ink}
+							label="Any ink colour"
+							onchange={(h) => {
+								setInk(h);
+								hue = Math.round(hexHsl(h).h);
+							}}
+						/>
 					</div>
 					<input class="hue" type="range" min="0" max="359" aria-label="Ink hue" bind:value={hue} oninput={() => setInk(hslHex(hue, 0.85, 0.6))} />
 				</fieldset>

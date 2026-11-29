@@ -126,6 +126,25 @@ export function sfx(kind: Sfx, pitch = 1): void {
 	if (muted) return;
 	const a = audio();
 	if (!a) return;
+	play(a, kind, pitch);
+}
+
+/** The shared audio context (created on demand), for routing sounds elsewhere. */
+export function sfxContext(): AudioContext | null {
+	return audio()?.ctx ?? null;
+}
+
+/**
+ * Play a sound into another node (e.g. a MediaStreamDestination for a video),
+ * not the speakers. Ignores the studio mute.
+ */
+export function sfxInto(out: GainNode, kind: Sfx, pitch = 1): void {
+	const a = audio();
+	if (!a || out.context !== a.ctx) return;
+	play({ ctx: a.ctx, out }, kind, pitch);
+}
+
+function play(a: { ctx: AudioContext; out: GainNode }, kind: Sfx, pitch: number): void {
 	switch (kind) {
 		case 'pop':
 			tone(a, 'sine', 380 * pitch, 900 * pitch, 0.16, 0.5);

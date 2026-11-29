@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { RIBBON, RIBBON_ORDER, type RibbonId } from '../lib/ribbon';
+	import { RIBBON, RIBBON_ORDER, ribbonTone, type RibbonId } from '../lib/ribbon';
+	import { isHexColor } from '../lib/palette';
+	import ColorPick from './ColorPick.svelte';
 
 	let { ribbon = $bindable() }: { ribbon: RibbonId } = $props();
 </script>
@@ -28,6 +30,15 @@
 				<span class="name">{RIBBON[id].name}</span>
 			</button>
 		{/each}
+		<span class="swatch free" class:on={isHexColor(ribbon)}>
+			<ColorPick
+				value={isHexColor(ribbon) ? ribbon.slice(1) : ''}
+				seed={ribbonTone(ribbon).mid.slice(1)}
+				label="Any bow colour"
+				onchange={(h) => (ribbon = `#${h}`)}
+			/>
+			<span class="name">{isHexColor(ribbon) ? ribbon : 'any'}</span>
+		</span>
 	</div>
 </section>
 
@@ -96,5 +107,9 @@
 	}
 	.name {
 		line-height: 1;
+	}
+	.swatch.free {
+		cursor: default;
+		text-transform: none;
 	}
 </style>

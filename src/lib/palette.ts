@@ -1,4 +1,4 @@
-import type { CenterStyle, ColorId, ColorRole } from './types';
+import type { CenterStyle, ColorId, ColorRole, HexColor, PresetColor } from './types';
 
 export const TERMINAL_BG = '#0b0e14';
 
@@ -10,7 +10,8 @@ export const STEM = {
 	vein: '#b8ffc8',
 } as const;
 
-export const PETAL: Record<ColorId, { bright: string; mid: string; dim: string; name: string }> = {
+export type PetalTone = { bright: string; mid: string; dim: string; name: string };
+export const PETAL: Record<PresetColor, PetalTone> = {
 	red: { bright: '#ff4d5c', mid: '#ff3b4a', dim: '#d91f3a', name: 'red' },
 	orange: { bright: '#ff9f3d', mid: '#ff8a1f', dim: '#e06a00', name: 'orange' },
 	yellow: { bright: '#ffe87a', mid: '#ffe14a', dim: '#e0b800', name: 'yellow' },
@@ -37,7 +38,7 @@ export const INKS = {
 	heart: '#ff6b9d',
 } as const;
 
-export const COLOR_ORDER: ColorId[] = [
+export const COLOR_ORDER: PresetColor[] = [
 	'red',
 	'orange',
 	'yellow',
@@ -50,7 +51,7 @@ export const COLOR_ORDER: ColorId[] = [
 ];
 
 export function resolveRoles(petal: ColorId, centerStyle: CenterStyle): Record<ColorRole, string> {
-	const p = PETAL[petal];
+	const p = petalOf(petal);
 	let center: string = INKS.gold;
 	let centerHot: string = INKS.goldHot;
 	switch (centerStyle) {
@@ -117,4 +118,53 @@ function shadeHexRaw(hex: string, t: number): string {
 	const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * t)));
 	const b = Math.max(0, Math.min(255, Math.round((n & 255) * t)));
 	return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, '0')}`;
+}
+
+/* ------------------------------------------------------------ free colours */
+
+export function isHexColor(c: unknown): c is HexColor {
+	return typeof c === 'string' && /^#[0-9a-f]{6}$/.test(c);
+}
+export function isPresetColor(c: unknown): c is PresetColor {
+	return typeof c === 'string' && c in PETAL;
+}
+
+function hexRgb(h: string): [number, number, number] {
+	const v = parseInt(h.slice(1), 16) || 0;
+	return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+function rgbHex(r: number, g: number, b: number): string {
+	const c = (x: number) => Math.max(0, Math.min(255, Math.round(x)));
+	return `#${((c(r) << 16) | (c(g) << 8) | c(b)).toString(16).padStart(6, '0')}`;
+}
+
+const toneCache = new Map<string, PetalTone>();
+
+/**
+ * Bright / mid / dim shades for a free colour, built the way the preset
+ * tones are: mid is the picked colour, bright lifts toward white, dim sinks
+ * and deepens.
+ */
+export function tonesFromHex(hex: HexColor): PetalTone {
+	let t = toneCache.get(hex);
+	if (t) return t;
+	const [r, g, b] = hexRgb(hex);
+	const bright = rgbHex(r + (255 - r) * 0.28, g + (255 - g) * 0.28, b + (255 - b) * 0.28);
+	const dim = rgbHex(r * 0.78, g * 0.78, b * 0.78);
+	t = { bright, mid: hex, dim, name: hex };
+	if (toneCache.size > 256) toneCache.clear();
+	toneCache.set(hex, t);
+	return t;
+}
+
+/** The shades for any flower colour (preset or free). */
+export function petalOf(c: ColorId | string): PetalTone {
+	if (isPresetColor(c)) return PETAL[c];
+	if (isHexColor(c)) return tonesFromHex(c);
+	return PETAL.pink;
+}
+
+/** CSS colour of a flower colour's main shade. */
+export function swatchOf(c: ColorId | string): string {
+	return petalOf(c).mid;
 }

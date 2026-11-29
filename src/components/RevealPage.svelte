@@ -8,7 +8,7 @@
 	import VideoSave from './VideoSave.svelte';
 	import { DEFAULT_RIBBON } from '../lib/ribbon';
 	import { decodeGift } from '../lib/share';
-	import { PETAL } from '../lib/palette';
+	import { petalOf } from '../lib/palette';
 	import { sfx, unlockSfx, type Sfx } from '../lib/sfx';
 	import { envelopeArt } from '../lib/envelopeArt';
 	import { createFx, type FxHandle, type Target } from '../lib/giftFx';
@@ -48,7 +48,8 @@
 	let ytFailed = $state(false);
 	const tuneId = $derived(music.kind === 'tune' ? music.id : yt && ytFailed ? YOUTUBE_FALLBACK : null);
 	const hasSong = $derived(!!tuneId || !!yt);
-	const songName = $derived(tuneId ? TUNES[tuneId].name : 'Your song');
+	let ytMeta = $state<{ title: string; artist: string } | null>(null);
+	const songName = $derived(tuneId ? TUNES[tuneId].name : ytMeta?.title || 'Your song');
 	const songGlyph = $derived(tuneId ? TUNES[tuneId].glyph : '▶');
 	let ytHandle = $state<YtClipHandle | null>(null);
 	const ribbon = $derived(gift?.ribbon ?? DEFAULT_RIBBON);
@@ -207,7 +208,7 @@
 	function petalColors(): string[] {
 		const out = new Set<string>();
 		for (const f of flowers) {
-			const p = (PETAL as Record<string, { bright: string } | undefined>)[f.color];
+			const p = petalOf(f.color);
 			if (p) out.add(p.bright);
 		}
 		return [...out, '#ff5b2e', '#d7ff3d', '#f1e9dc'];
@@ -567,7 +568,7 @@
 			</div>
 
 			{#if yt}
-				<YtDeck id={yt.id} start={yt.start} end={yt.end} bind:handle={ytHandle} {muted} failed={ytFailed} live={gateGone} ontoggle={toggleMute} onerror={ytError} />
+				<YtDeck id={yt.id} start={yt.start} end={yt.end} bind:handle={ytHandle} {muted} failed={ytFailed} live={gateGone} ontoggle={toggleMute} onerror={ytError} onmeta={(m) => (ytMeta = m)} />
 			{/if}
 
 			<section class="keep" class:shown={keepShown} bind:this={keepSec} aria-label="Keep it">

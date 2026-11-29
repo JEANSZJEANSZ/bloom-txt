@@ -1,8 +1,9 @@
 /**
  * A looping YouTube clip through the official IFrame Player API on the
  * privacy-enhanced youtube-nocookie.com host. The API script is only loaded
- * for gifts that carry a YouTube song. The player stays visible in the page
- * (see YtDeck.svelte); this module only drives it.
+ * for gifts that carry a YouTube song. The player itself is kept in the DOM
+ * at full API size (200×200) but invisible — our own music box (YtDeck.svelte)
+ * is the only UI. It is never display:none, so playback keeps going.
  */
 import type { SongHandle } from './music';
 
@@ -15,7 +16,8 @@ type YTPlayer = {
 	setVolume(v: number): void;
 	getCurrentTime(): number;
 	getPlayerState(): number;
-	getVideoData?: () => { title?: string };
+	getVideoData?: () => { title?: string; author?: string };
+	getIframe?: () => HTMLIFrameElement;
 	destroy(): void;
 };
 type YTNamespace = {
@@ -60,6 +62,11 @@ export type YtClipHandle = SongHandle & {
 	setVolume(v: number): void;
 	playing(): boolean;
 	title(): string;
+	/** Raw video title + channel name, once the player knows them. */
+	meta(): { title: string; author: string };
+	pause(): void;
+	paused(): boolean;
+	onmeta?: (m: { title: string; author: string }) => void;
 	onerror?: (code: number) => void;
 	onstate?: (playing: boolean) => void;
 };
@@ -67,7 +74,15 @@ export type YtClipHandle = SongHandle & {
 /** Embedding refused / video gone: these codes mean "use the fallback song". */
 export const YT_FATAL = new Set([2, 5, 100, 101, 150, 153]);
 
+/** Invisible but alive: in the layout, inside the viewport, 200×200, no clicks. */
+const HIDDEN_HOST =
+	'position:fixed;left:0;bottom:0;width:200px;height:200px;opacity:0.01;pointer-events:none;z-index:-1;overflow:hidden;contain:strict;';
+
 export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end: number): YtClipHandle {
+	el.style.cssText = HIDDEN_HOST;
+	el.setAttribute('aria-hidden', 'true');
+	let userPaused = false;
+	let metaSent = '';
 	let player: YTPlayer | null = null;
 	let YT: YTNamespace | null = null;
 	let muted = false;
@@ -85,6 +100,7 @@ export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end
 		loaded,
 		play() {
 			wantPlay = true;
+			userPaused = false;
 			if (player) {
 				try {
 					if (muted) player.mute();
@@ -102,7 +118,7 @@ export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end
 			else {
 				player.unMute();
 				player.setVolume(vol);
-				if (wantPlay && !isPlaying) player.playVideo();
+				if (wantPlay && !isPlaying && !userPaused) player.playVideo();
 			}
 		},
 		setVolume(v) {
@@ -118,8 +134,25 @@ export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end
 				/* gone */
 			}
 		},
+		pause() {
+			userPaused = true;
+			try {
+				player?.pauseVideo();
+			} catch {
+				/* not ready */
+			}
+		},
+		paused: () => userPaused,
 		playing: () => isPlaying,
-		title: () => player?.getVideoData?.()?.title ?? '',
+		title: () => h.meta().title,
+		meta() {
+			try {
+				const d = player?.getVideoData?.();
+				return { title: d?.title ?? '', author: d?.author ?? '' };
+			} catch {
+				return { title: '', author: '' };
+			}
+		},
 		levels(out) {
 			// No audio access across origins: a gentle beat-ish meter while playing.
 			if (!isPlaying || muted) {
@@ -141,8 +174,15 @@ export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end
 			}
 		},
 	};
+	const sendMeta = () => {
+		const m = h.meta();
+		const key = `${m.title}\n${m.author}`;
+		if (!m.title || key === metaSent) return;
+		metaSent = key;
+		h.onmeta?.(m);
+	};
 	const loop = () => {
-		if (!player || stopped) return;
+		if (!player || stopped || userPaused) return;
 		try {
 			player.seekTo(start, true);
 			player.playVideo();
@@ -159,21 +199,29 @@ export function mountYouTubeClip(el: HTMLElement, id: string, start: number, end
 			player = new api.Player(target, {
 				host: 'https://www.youtube-nocookie.com',
 				videoId: id,
-				width: '100%',
-				height: '100%',
-				playerVars: { start, end, playsinline: 1, controls: 1, rel: 0, modestbranding: 1, fs: 0, iv_load_policy: 3, disablekb: 1, origin: location.origin },
+				width: '200',
+				height: '200',
+				playerVars: { start, end, playsinline: 1, controls: 0, rel: 0, modestbranding: 1, fs: 0, iv_load_policy: 3, disablekb: 1, origin: location.origin },
 				events: {
 					onReady: () => {
 						player?.setVolume(vol);
 						if (muted) player?.mute();
+						const f = player?.getIframe?.();
+						if (f) {
+							f.setAttribute('tabindex', '-1');
+							f.setAttribute('aria-hidden', 'true');
+							f.title = 'Song player (hidden)';
+						}
 						resolveLoaded(true);
-						if (wantPlay) h.play();
+						sendMeta();
+						if (wantPlay && !userPaused) h.play();
 					},
 					onStateChange: (e: { data: number }) => {
 						if (!YT) return;
 						const was = isPlaying;
 						isPlaying = e.data === YT.PlayerState.PLAYING;
 						if (isPlaying) resolveReady(true);
+						if (e.data !== -1) sendMeta();
 						if (e.data === YT.PlayerState.ENDED && wantPlay) loop();
 						if (was !== isPlaying) h.onstate?.(isPlaying);
 					},

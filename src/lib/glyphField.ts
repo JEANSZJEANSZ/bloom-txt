@@ -13,8 +13,15 @@ export type FieldHandle = ReturnType<typeof createField>;
 
 export function createField(
 	canvas: HTMLCanvasElement,
-	opts: { reduced?: boolean; level?: () => number; accent?: string } = {},
+	opts: {
+		reduced?: boolean;
+		level?: () => number;
+		accent?: string;
+		/** Offscreen use (video export): fixed size and scroll, the caller drives `step(dt)`. */
+		manual?: { w: number; h: number; dpr: number; scrollY: () => number };
+	} = {},
 ) {
+	const manual = opts.manual ?? null;
 	const ctx = canvas.getContext('2d')!;
 	const reduced = !!opts.reduced;
 	let w = 0;
@@ -46,13 +53,15 @@ export function createField(
 	}
 
 	function resize() {
-		w = window.innerWidth;
-		h = window.innerHeight;
-		dpr = Math.min(1.5, window.devicePixelRatio || 1);
+		w = manual ? manual.w : window.innerWidth;
+		h = manual ? manual.h : window.innerHeight;
+		dpr = manual ? manual.dpr : Math.min(1.5, window.devicePixelRatio || 1);
 		canvas.width = Math.round(w * dpr);
 		canvas.height = Math.round(h * dpr);
-		canvas.style.width = `${w}px`;
-		canvas.style.height = `${h}px`;
+		if (!manual) {
+			canvas.style.width = `${w}px`;
+			canvas.style.height = `${h}px`;
+		}
 		seed();
 		if (reduced) draw(0);
 	}
@@ -62,7 +71,7 @@ export function createField(
 		ctx.clearRect(0, 0, w, h);
 		intensity += (targetIntensity - intensity) * Math.min(1, dt * 2);
 		const lvl = opts.level?.() ?? 0;
-		const sy = window.scrollY || 0;
+		const sy = manual ? manual.scrollY() : window.scrollY || 0;
 		// eased pointer for parallax
 		const cx = pOn ? px : w / 2;
 		const cy = pOn ? py : h / 2;
@@ -134,7 +143,7 @@ export function createField(
 
 	function start() {
 		running = true;
-		if (!raf && !reduced) {
+		if (!raf && !reduced && !manual) {
 			last = 0;
 			raf = requestAnimationFrame(frame);
 		}
@@ -146,11 +155,16 @@ export function createField(
 	}
 
 	const onResize = () => resize();
-	window.addEventListener('resize', onResize);
+	if (!manual) window.addEventListener('resize', onResize);
 	resize();
 	start();
 
 	return {
+		/** One fixed time step (manual mode). */
+		step(dt: number) {
+			t += dt;
+			draw(dt);
+		},
 		pointer(x: number, y: number, on: boolean) {
 			px = x;
 			py = y;
