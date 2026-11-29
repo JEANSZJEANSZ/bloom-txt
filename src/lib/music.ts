@@ -1,43 +1,50 @@
-/** Built-in original tunes and YouTube gift-link helpers. Nothing copyrighted. */
+/**
+ * Built-in songs. All are original compositions rendered offline by
+ * `scripts/render-music.py` into small MP3 loops that ship with the site
+ * (public/music). Nothing is streamed from a third party, so no foreign
+ * player UI can ever appear on a gift.
+ */
 
-export type TuneId = 'musicbox' | 'lofi' | 'piano';
+export type TuneId = 'musicbox' | 'piano' | 'lofi' | 'stars' | 'guitar';
 
-export type Music =
-	| { kind: 'none' }
-	| { kind: 'tune'; id: TuneId }
-	| { kind: 'youtube'; id: string; start?: number };
+export type Music = { kind: 'none' } | { kind: 'tune'; id: TuneId };
 
 export const DEFAULT_MUSIC: Music = { kind: 'none' };
 
-export const TUNE_IDS: TuneId[] = ['musicbox', 'lofi', 'piano'];
+export const TUNE_IDS: TuneId[] = ['musicbox', 'piano', 'guitar', 'lofi', 'stars'];
 
-export const TUNES: Record<TuneId, { name: string; blurb: string }> = {
-	musicbox: { name: 'Music box', blurb: 'A tiny chime, like a keepsake.' },
-	lofi: { name: 'Lo-fi chip', blurb: 'A soft 8-bit loop.' },
-	piano: { name: 'Soft piano', blurb: 'A gentle arpeggio.' },
+export type TuneInfo = {
+	name: string;
+	blurb: string;
+	/** A tiny glyph for chips and the player. */
+	glyph: string;
+	/** Seconds in one seamless loop cycle (see render-music.py). */
+	cycle: number;
+	bpm: number;
 };
 
+export const TUNES: Record<TuneId, TuneInfo> = {
+	musicbox: { name: 'Music box', blurb: 'A little waltz from a keepsake box.', glyph: '♫', cycle: 34.28571, bpm: 84 },
+	piano: { name: 'Soft piano', blurb: 'Slow arpeggios, late at night.', glyph: '♩', cycle: 53.33333, bpm: 72 },
+	guitar: { name: 'Porch guitar', blurb: 'Fingerpicked, warm, unhurried.', glyph: '♪', cycle: 41.73913, bpm: 92 },
+	lofi: { name: 'Lo-fi night', blurb: 'Rhodes, brushed drums, vinyl dust.', glyph: '♬', cycle: 50.52632, bpm: 76 },
+	stars: { name: 'Starlight', blurb: 'Pads and tiny bells, like a sky.', glyph: '✦', cycle: 58.18182, bpm: 66 },
+};
+
+/** Gift links made when a song could come from YouTube now get this one. */
+export const YOUTUBE_FALLBACK: TuneId = 'piano';
+
 export function isTuneId(v: unknown): v is TuneId {
-	return v === 'musicbox' || v === 'lofi' || v === 'piano';
-}
-
-/** YouTube watch ids are 11 URL-safe characters. */
-export const YT_ID = /^[A-Za-z0-9_-]{11}$/;
-
-export function isYoutubeId(v: unknown): v is string {
-	return typeof v === 'string' && YT_ID.test(v);
+	return typeof v === 'string' && Object.prototype.hasOwnProperty.call(TUNES, v);
 }
 
 export function musicOf(v: unknown): Music {
 	if (!v) return { kind: 'none' };
 	if (typeof v === 'string') return decodeMusic(v);
 	if (typeof v === 'object' && v && 'kind' in (v as object)) {
-		const m = v as Music;
-		if (m.kind === 'tune' && isTuneId(m.id)) return m;
-		if (m.kind === 'youtube' && isYoutubeId(m.id)) {
-			const start = typeof m.start === 'number' && m.start > 0 ? Math.floor(m.start) : 0;
-			return start ? { kind: 'youtube', id: m.id, start } : { kind: 'youtube', id: m.id };
-		}
+		const m = v as { kind: string; id?: unknown };
+		if (m.kind === 'tune' && isTuneId(m.id)) return { kind: 'tune', id: m.id };
+		if (m.kind === 'youtube') return { kind: 'tune', id: YOUTUBE_FALLBACK };
 	}
 	return { kind: 'none' };
 }
@@ -45,253 +52,203 @@ export function musicOf(v: unknown): Music {
 export function musicsEqual(a: Music | undefined, b: Music | undefined): boolean {
 	const x = a ?? DEFAULT_MUSIC;
 	const y = b ?? DEFAULT_MUSIC;
-	if (x.kind !== y.kind) return false;
-	if (x.kind === 'none' || y.kind === 'none') return true;
-	if (x.kind === 'tune' && y.kind === 'tune') return x.id === y.id;
-	if (x.kind === 'youtube' && y.kind === 'youtube') return x.id === y.id && (x.start ?? 0) === (y.start ?? 0);
-	return false;
+	if (x.kind === 'none' || y.kind === 'none') return x.kind === y.kind;
+	return x.id === y.id;
 }
 
 export function encodeMusic(music: Music | undefined): string | undefined {
 	if (!music || music.kind === 'none') return undefined;
-	if (music.kind === 'tune') return music.id;
-	const start = music.start && music.start > 0 ? `@${Math.floor(music.start)}` : '';
-	return `yt:${music.id}${start}`;
+	return music.id;
 }
 
+/** Old links may carry `yt:VIDEOID[@sec]`; those map to a built-in song. */
 export function decodeMusic(raw: unknown): Music {
 	if (typeof raw !== 'string' || !raw) return { kind: 'none' };
 	if (isTuneId(raw)) return { kind: 'tune', id: raw };
-	const m = raw.match(/^yt:([A-Za-z0-9_-]{11})(?:@(\d+))?$/);
-	if (!m) return { kind: 'none' };
-	const start = m[2] ? Number(m[2]) : 0;
-	return start > 0 ? { kind: 'youtube', id: m[1], start } : { kind: 'youtube', id: m[1] };
-}
-
-/** Parse seconds from t=90, t=1m30s, t=1h2m3s, or a bare number. */
-export function parseTimestamp(value: string | null | undefined): number | undefined {
-	if (!value) return undefined;
-	let s = String(value).trim();
-	s = s.replace(/^#?t=/, '');
-	if (!s) return undefined;
-	if (/^\d+(\.\d+)?$/.test(s)) {
-		const n = Math.floor(Number(s));
-		return n > 0 ? n : undefined;
-	}
-	const m = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i);
-	if (!m) return undefined;
-	const sec = (Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0)) | 0;
-	return sec > 0 ? sec : undefined;
-}
-
-/**
- * Accepts youtu.be, youtube.com/watch, /shorts, /embed, /live, and optional t= / start=.
- * Also accepts a bare 11-character video id.
- */
-export function parseYoutubeUrl(input: string): { id: string; start?: number } | null {
-	const raw = input.trim();
-	if (!raw) return null;
-	if (YT_ID.test(raw)) return { id: raw };
-
-	let url: URL;
-	try {
-		url = new URL(raw.includes('://') ? raw : `https://${raw}`);
-	} catch {
-		return null;
-	}
-
-	const host = url.hostname.replace(/^www\./, '').replace(/^m\./, '').replace(/^music\./, '');
-	const allowed = host === 'youtu.be' || host === 'youtube.com' || host === 'youtube-nocookie.com';
-	if (!allowed) return null;
-
-	let id = '';
-	if (host === 'youtu.be') {
-		id = url.pathname.split('/').filter(Boolean)[0] ?? '';
-	} else if (url.searchParams.get('v')) {
-		id = url.searchParams.get('v') ?? '';
-	} else {
-		const parts = url.pathname.split('/').filter(Boolean);
-		const mark = parts.findIndex((p) => p === 'shorts' || p === 'embed' || p === 'live' || p === 'v');
-		if (mark >= 0) id = parts[mark + 1] ?? '';
-	}
-	id = id.replace(/[^A-Za-z0-9_-].*$/, '');
-	if (!YT_ID.test(id)) return null;
-
-	const start =
-		parseTimestamp(url.searchParams.get('t')) ??
-		parseTimestamp(url.searchParams.get('start')) ??
-		parseTimestamp(url.hash);
-	return start ? { id, start } : { id };
+	if (/^yt:[A-Za-z0-9_-]{11}(?:@\d+)?$/.test(raw)) return { kind: 'tune', id: YOUTUBE_FALLBACK };
+	return { kind: 'none' };
 }
 
 export function musicLabel(music: Music | undefined): string {
 	if (!music || music.kind === 'none') return 'No music';
-	if (music.kind === 'tune') return TUNES[music.id].name;
-	return 'YouTube';
+	return TUNES[music.id].name;
 }
 
-export type TuneHandle = { stop: () => void; setMuted: (muted: boolean) => void };
-
-function tone(
-	ctx: AudioContext,
-	dest: AudioNode,
-	type: OscillatorType,
-	freq: number,
-	at: number,
-	dur: number,
-	gain: number,
-	attack = 0.01,
-	release = 0.25,
-) {
-	const osc = ctx.createOscillator();
-	const g = ctx.createGain();
-	osc.type = type;
-	osc.frequency.value = freq;
-	g.gain.setValueAtTime(0.0001, at);
-	g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), at + attack);
-	g.gain.exponentialRampToValueAtTime(0.0001, at + Math.max(attack + 0.02, dur - release));
-	osc.connect(g);
-	g.connect(dest);
-	osc.start(at);
-	osc.stop(at + dur + 0.02);
+export function tuneUrl(id: TuneId): string {
+	const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? './';
+	return `${base.endsWith('/') ? base : `${base}/`}music/${id}.mp3`;
 }
 
-/** Original music-box chime in G major, a little waltz. */
-function scheduleMusicBox(ctx: AudioContext, dest: AudioNode, t0: number): number {
-	const bpm = 92;
-	const beat = 60 / bpm;
-	// G major pentatonic, invented phrase — not a quoted tune.
-	const notes = [67, 71, 74, 79, 74, 71, 69, 67, 64, 67, 69, 71, 74, 71, 67, 62];
-	const bass = [43, 0, 47, 0, 45, 0, 50, 0, 43, 0, 47, 0, 45, 0, 42, 0];
-	for (let i = 0; i < notes.length; i++) {
-		const at = t0 + i * beat * 0.5;
-		tone(ctx, dest, 'sine', midi(notes[i]), at, beat * 0.95, 0.16, 0.008, 0.45);
-		tone(ctx, dest, 'triangle', midi(notes[i]) * 2, at, beat * 0.5, 0.05, 0.006, 0.3);
-		if (bass[i]) tone(ctx, dest, 'sine', midi(bass[i]), at, beat * 0.9, 0.06, 0.01, 0.35);
+/* ------------------------------------------------------------------ player */
+
+let sharedCtx: AudioContext | null = null;
+const buffers = new Map<TuneId, Promise<AudioBuffer>>();
+const raw = new Map<TuneId, Promise<ArrayBuffer>>();
+
+export function audioContext(): AudioContext | null {
+	if (typeof window === 'undefined') return null;
+	if (!sharedCtx) {
+		const C = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+		if (!C) return null;
+		sharedCtx = new C();
 	}
-	return notes.length * beat * 0.5;
+	return sharedCtx;
 }
 
-/** Original soft square-wave loop, lo-fi and slow. */
-function scheduleLofi(ctx: AudioContext, dest: AudioNode, t0: number): number {
-	const bpm = 76;
-	const beat = 60 / bpm;
-	const lead = [60, 64, 67, 64, 69, 67, 64, 60, 65, 64, 60, 57, 55, 59, 62, 59];
-	const bass = [36, 36, 43, 43, 38, 38, 41, 41, 33, 33, 36, 36, 31, 31, 38, 38];
-	const filter = ctx.createBiquadFilter();
-	filter.type = 'lowpass';
-	filter.frequency.value = 1400;
-	filter.Q.value = 0.7;
-	filter.connect(dest);
-	for (let i = 0; i < lead.length; i++) {
-		const at = t0 + i * beat * 0.5;
-		tone(ctx, filter, 'square', midi(lead[i]), at, beat * 0.42, 0.06, 0.01, 0.12);
-		tone(ctx, dest, 'triangle', midi(bass[i]), at, beat * 0.55, 0.08, 0.01, 0.2);
+/** Start downloading a song early (no audio context needed). */
+export function prefetchTune(id: TuneId): Promise<ArrayBuffer> {
+	let p = raw.get(id);
+	if (!p) {
+		p = fetch(tuneUrl(id)).then((r) => {
+			if (!r.ok) throw new Error(`song ${id}: ${r.status}`);
+			return r.arrayBuffer();
+		});
+		p.catch(() => raw.delete(id));
+		raw.set(id, p);
 	}
-	return lead.length * beat * 0.5;
+	return p;
 }
 
-/** Original rolling piano arpeggio. */
-function schedulePiano(ctx: AudioContext, dest: AudioNode, t0: number): number {
-	const bpm = 68;
-	const beat = 60 / bpm;
-	const chords = [
-		[60, 64, 67, 71],
-		[57, 60, 64, 67],
-		[53, 57, 60, 64],
-		[55, 59, 62, 65],
-	];
-	let i = 0;
-	for (const chord of chords) {
-		for (const n of [...chord, chord[2]!, chord[1]!, chord[0]!, chord[2]!]) {
-			const at = t0 + i * beat * 0.5;
-			tone(ctx, dest, 'triangle', midi(n), at, beat * 1.15, 0.11, 0.02, 0.55);
-			tone(ctx, dest, 'sine', midi(n), at, beat * 1.05, 0.05, 0.015, 0.5);
-			i++;
-		}
+function bufferFor(ctx: AudioContext, id: TuneId): Promise<AudioBuffer> {
+	let p = buffers.get(id);
+	if (!p) {
+		p = prefetchTune(id).then(
+			(ab) =>
+				new Promise<AudioBuffer>((resolve, reject) => {
+					// slice: decodeAudioData detaches the buffer it is given
+					ctx.decodeAudioData(ab.slice(0), resolve, reject);
+				}),
+		);
+		p.catch(() => buffers.delete(id));
+		buffers.set(id, p);
 	}
-	return i * beat * 0.5;
+	return p;
 }
 
-function midi(n: number): number {
-	return 440 * 2 ** ((n - 69) / 12);
+/**
+ * Call inside a tap/click handler: resumes the context and plays one silent
+ * sample so iOS treats audio as unlocked for this page.
+ */
+export function unlockAudio(): AudioContext | null {
+	const ctx = audioContext();
+	if (!ctx) return null;
+	try {
+		if (ctx.state === 'suspended') void ctx.resume();
+		const b = ctx.createBuffer(1, 1, 22050);
+		const s = ctx.createBufferSource();
+		s.buffer = b;
+		s.connect(ctx.destination);
+		s.start(0);
+	} catch {
+		/* ignore */
+	}
+	return ctx;
 }
 
-const SCHEDULE: Record<TuneId, (ctx: AudioContext, dest: AudioNode, t0: number) => number> = {
-	musicbox: scheduleMusicBox,
-	lofi: scheduleLofi,
-	piano: schedulePiano,
+export type SongHandle = {
+	stop: (fade?: number) => void;
+	setMuted: (muted: boolean) => void;
+	/** Fills `out` with 0..1 levels for a small character waveform. */
+	levels: (out: Float32Array) => void;
+	/** Seconds into the song, for beat-synced motion. */
+	position: () => number;
+	ready: Promise<boolean>;
 };
 
 /**
- * Play a built-in tune on a running AudioContext.
- * The context should already be resumed from a user gesture.
+ * Play a song on the shared context, looping seamlessly from 0.5 s to
+ * 0.5 s + cycle (the file carries one extra second for decoder offsets).
  */
-export function playTune(ctx: AudioContext, id: TuneId, volume = 0.7): TuneHandle {
-	const master = ctx.createGain();
-	master.gain.value = volume;
-	master.connect(ctx.destination);
+export function playSong(id: TuneId, opts: { volume?: number; fadeIn?: number } = {}): SongHandle {
+	const ctx = audioContext();
+	const volume = opts.volume ?? 0.8;
+	let src: AudioBufferSourceNode | null = null;
 	let stopped = false;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const schedule = (when: number) => {
-		if (stopped) return;
-		const dur = SCHEDULE[id](ctx, master, when);
-		const delay = Math.max(50, (when + dur - ctx.currentTime - 0.05) * 1000);
-		timer = setTimeout(() => schedule(Math.max(ctx.currentTime + 0.02, when + dur)), delay);
-	};
-	schedule(ctx.currentTime + 0.04);
-	return {
-		setMuted(muted) {
-			try {
-				const now = ctx.currentTime;
-				master.gain.cancelScheduledValues(now);
-				master.gain.setTargetAtTime(muted ? 0.0001 : volume, now, 0.05);
-			} catch {
-				/* closing */
-			}
-		},
-		stop() {
-			stopped = true;
-			if (timer) clearTimeout(timer);
-			try {
-				const now = ctx.currentTime;
-				master.gain.cancelScheduledValues(now);
-				master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), now);
-				master.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
-				setTimeout(() => {
-					try {
-						master.disconnect();
-					} catch {
-						/* already torn down */
-					}
-				}, 250);
-			} catch {
-				/* closing */
-			}
-		},
-	};
-}
+	let muted = false;
+	let startedAt = 0;
+	const gain = ctx?.createGain() ?? null;
+	const analyser = ctx?.createAnalyser() ?? null;
+	let bins: Uint8Array<ArrayBuffer> | null = null;
+	if (ctx && gain && analyser) {
+		analyser.fftSize = 256;
+		analyser.smoothingTimeConstant = 0.78;
+		bins = new Uint8Array(analyser.frequencyBinCount);
+		gain.gain.value = 0.0001;
+		gain.connect(analyser);
+		analyser.connect(ctx.destination);
+	}
+	const ready: Promise<boolean> = ctx
+		? bufferFor(ctx, id)
+				.then((buf) => {
+					if (stopped || !gain) return false;
+					src = ctx.createBufferSource();
+					src.buffer = buf;
+					src.loop = true;
+					const cycle = TUNES[id].cycle;
+					src.loopStart = Math.min(0.5, buf.duration / 4);
+					src.loopEnd = Math.min(buf.duration, src.loopStart + cycle);
+					src.connect(gain);
+					const now = ctx.currentTime;
+					src.start(now + 0.02);
+					startedAt = now + 0.02;
+					gain.gain.cancelScheduledValues(now);
+					gain.gain.setValueAtTime(0.0001, now);
+					gain.gain.exponentialRampToValueAtTime(muted ? 0.0001 : volume, now + (opts.fadeIn ?? 1.6));
+					return true;
+				})
+				.catch(() => false)
+		: Promise.resolve(false);
 
-export function loadYoutubeApi(): Promise<void> {
-	if (typeof window === 'undefined') return Promise.reject(new Error('no window'));
-	const w = window as Window & { YT?: { Player: unknown }; onYouTubeIframeAPIReady?: () => void };
-	if (w.YT && w.YT.Player) return Promise.resolve();
-	return new Promise((resolve, reject) => {
-		const prev = w.onYouTubeIframeAPIReady;
-		const done = () => {
-			if (typeof prev === 'function') prev();
-			resolve();
-		};
-		w.onYouTubeIframeAPIReady = done;
-		if (document.querySelector('script[data-yt-api]')) {
-			if (w.YT && w.YT.Player) done();
-			return;
-		}
-		const s = document.createElement('script');
-		s.src = 'https://www.youtube.com/iframe_api';
-		s.async = true;
-		s.dataset.ytApi = '1';
-		s.onerror = () => reject(new Error('youtube api failed'));
-		document.head.appendChild(s);
-	});
+	return {
+		ready,
+		setMuted(m) {
+			muted = m;
+			if (!ctx || !gain) return;
+			const now = ctx.currentTime;
+			gain.gain.cancelScheduledValues(now);
+			gain.gain.setTargetAtTime(m ? 0.0001 : volume, now, 0.12);
+		},
+		stop(fade = 0.6) {
+			stopped = true;
+			if (!ctx || !gain) return;
+			const now = ctx.currentTime;
+			try {
+				gain.gain.cancelScheduledValues(now);
+				gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+				gain.gain.exponentialRampToValueAtTime(0.0001, now + fade);
+				src?.stop(now + fade + 0.05);
+			} catch {
+				/* already stopped */
+			}
+			setTimeout(() => {
+				try {
+					gain.disconnect();
+					analyser?.disconnect();
+				} catch {
+					/* ignore */
+				}
+			}, (fade + 0.2) * 1000);
+		},
+		levels(out) {
+			if (!analyser || !bins || !src) {
+				out.fill(0);
+				return;
+			}
+			analyser.getByteFrequencyData(bins);
+			const n = out.length;
+			// log-spaced bands across the useful range
+			const usable = Math.floor(bins.length * 0.7);
+			for (let i = 0; i < n; i++) {
+				const a = Math.floor(Math.pow(usable, i / n));
+				const b = Math.max(a + 1, Math.floor(Math.pow(usable, (i + 1) / n)));
+				let s = 0;
+				for (let k = a; k < b; k++) s += bins[k];
+				out[i] = Math.min(1, s / (b - a) / 210);
+			}
+		},
+		position() {
+			if (!ctx || !src) return 0;
+			return Math.max(0, ctx.currentTime - startedAt);
+		},
+	};
 }

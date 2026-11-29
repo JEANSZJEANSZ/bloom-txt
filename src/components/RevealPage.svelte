@@ -1,173 +1,473 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
-	import { DEFAULT_MUSIC } from '../lib/music';
+	import { DEFAULT_MUSIC, playSong, prefetchTune, unlockAudio, type SongHandle } from '../lib/music';
 	import { DEFAULT_RIBBON } from '../lib/ribbon';
 	import { decodeGift } from '../lib/share';
-	import Atmosphere from './Atmosphere.svelte';
-	import BloomCharms from './BloomCharms.svelte';
-	import Envelope from './Envelope.svelte';
-	import GiftMusic, { type MusicHandle } from './GiftMusic.svelte';
-	import LetterCard from './LetterCard.svelte';
-	import BouquetStage, { type StageHandle } from './BouquetStage.svelte';
+	import { PETAL } from '../lib/palette';
+	import { sfx, type Sfx } from '../lib/sfx';
+	import { envelopeArt } from '../lib/envelopeArt';
+	import { createFx, type FxHandle, type Target } from '../lib/giftFx';
+	import { createField, type FieldHandle } from '../lib/glyphField';
+	import { decodeFrame, graphemes } from '../lib/glyphs';
+	import GiftStage, { type GiftStageHandle } from './GiftStage.svelte';
+	import FloatLetter, { type FloatLetterHandle } from './FloatLetter.svelte';
+	import GiftPlayer from './GiftPlayer.svelte';
 
 	let { token }: { token: string } = $props();
 
 	const gift = $derived(decodeGift(token));
-	const reduced =
-		typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-	const autoOpen =
-		typeof window !== 'undefined' && new URLSearchParams(location.search).has('open');
+	const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const autoOpen = typeof window !== 'undefined' && new URLSearchParams(location.search).has('open');
 
-	type Phase = 'sealed' | 'opening' | 'blooming' | 'letter';
-	let phase = $state<Phase>(autoOpen || reduced ? 'blooming' : 'sealed');
+	/** Growth the bunch is assembled at: stems and leaves, before any bloom opens. */
+	const G0 = 0.32;
+
+	type Phase = 'gate' | 'opening' | 'bloom' | 'letter' | 'keep';
+	let phase = $state<Phase>(autoOpen ? 'opening' : 'gate');
+	let gateGone = $state(autoOpen);
+	/** The gate stays mounted while it fades out over the burst. */
+	let gateMounted = $state(!autoOpen);
+	let stageShown = $state(false);
+	let letterShown = $state(false);
+	let keepShown = $state(false);
+	let barShown = $state(autoOpen);
+	let sequencing = $state(false);
 	let status = $state('');
-	let openTimer: number | undefined;
-	let letterTimer: number | undefined;
+	let title = $state('');
 
 	const flowers = $derived(gift?.flowers ?? []);
 	const letter = $derived(gift?.letter);
 	const music = $derived(gift?.music ?? DEFAULT_MUSIC);
+	const tuneId = $derived(music.kind === 'tune' ? music.id : null);
 	const ribbon = $derived(gift?.ribbon ?? DEFAULT_RIBBON);
 	const dress = $derived(gift?.dress);
-	let stage = $state<StageHandle | undefined>(undefined);
-	let musicHandle = $state<MusicHandle | undefined>(undefined);
-	let musicOn = $state(false);
+	const toName = $derived(letter?.to?.trim() ?? '');
+	const fromName = $derived(letter?.from?.trim() ?? '');
+	const titleFull = $derived(toName ? `For ${toName}` : 'For you');
+	const hasMessage = $derived(Boolean(letter && (letter.message || letter.to || letter.from)));
 
+	let fieldCanvas: HTMLCanvasElement | undefined = $state();
+	let fxCanvas: HTMLCanvasElement | undefined = $state();
+	let envBox: HTMLButtonElement | undefined = $state();
+	let letterSec: HTMLElement | undefined = $state();
+	let keepSec: HTMLElement | undefined = $state();
+	let stageSec: HTMLElement | undefined = $state();
+	let stage = $state<GiftStageHandle | undefined>(undefined);
+	let paper = $state<FloatLetterHandle | undefined>(undefined);
+	let fx: FxHandle | null = null;
+	let field: FieldHandle | null = null;
+
+	let song = $state<SongHandle | null>(null);
+	let muted = $state(false);
+	let songFailed = $state(false);
+	const lv = new Float32Array(6);
+	let lvAt = -1;
+	let lvVal = 0;
+	function level(): number {
+		if (!song || muted) return 0;
+		const t = performance.now();
+		if (t - lvAt > 14) {
+			lvAt = t;
+			song.levels(lv);
+			lvVal = (lv[0] * 0.5 + lv[1] * 0.3 + lv[2] * 0.2) * 0.9;
+		}
+		return lvVal;
+	}
+
+	let envSize = $state({ w: 0, h: 0 });
+	let bloomSources: Target[] = [];
+
+	/* ----------------------------------------------------------- timing */
+	let fast = false;
+	const sleepers = new Set<() => void>();
+	function sleep(ms: number): Promise<void> {
+		if (fast || reduced) return Promise.resolve();
+		return new Promise((res) => {
+			const done = () => {
+				sleepers.delete(done);
+				clearTimeout(id);
+				res();
+			};
+			const id = setTimeout(done, ms);
+			sleepers.add(done);
+		});
+	}
+
+	let titleRaf = 0;
+	function decodeTitle(ms = 1100) {
+		cancelAnimationFrame(titleRaf);
+		const g = graphemes(titleFull);
+		if (reduced || fast) {
+			title = titleFull;
+			return;
+		}
+		const t0 = performance.now();
+		const step = () => {
+			const t = Math.min(1, (performance.now() - t0) / ms);
+			title = decodeFrame(g, t, (t * 24) | 0);
+			if (t < 1) titleRaf = requestAnimationFrame(step);
+		};
+		step();
+	}
+
+	/* ------------------------------------------------------------ music */
+	/** Little sounds follow the song's mute (without touching the studio's saved mute). */
+	function ping(kind: Sfx, pitch = 1) {
+		if (!muted) sfx(kind, pitch);
+	}
 	function startMusic() {
-		musicOn = true;
-		void musicHandle?.start();
+		if (!tuneId || song) return;
+		unlockAudio();
+		const s = playSong(tuneId, { fadeIn: 2.4, volume: 0.75 });
+		song = s;
+		s.setMuted(muted);
+		s.ready.then((ok) => {
+			if (!ok) songFailed = true;
+		});
 	}
-
-	function clearTimers() {
-		if (openTimer !== undefined) clearTimeout(openTimer);
-		if (letterTimer !== undefined) clearTimeout(letterTimer);
-		openTimer = letterTimer = undefined;
-	}
-
-	function beginBloom() {
-		clearTimers();
-		phase = 'blooming';
-		if (reduced) {
-			phase = 'letter';
+	function toggleMute() {
+		if (!song) {
+			muted = false;
+			startMusic();
 			return;
 		}
-		if (!flowers.length) {
-			phase = 'letter';
-			return;
+		muted = !muted;
+		song.setMuted(muted);
+	}
+
+	/* --------------------------------------------------------- sequence */
+	function stageCenter() {
+		const r = stage?.rect();
+		if (!r) return { x: innerWidth / 2, y: innerHeight / 2 };
+		return { x: r.left + r.width / 2, y: r.top + r.height * 0.45 };
+	}
+
+	function bouquetSource() {
+		const r = stage?.rect();
+		if (!r || !bloomSources.length) return { x: innerWidth * Math.random(), y: -20, color: '#ff5b2e' };
+		const t = bloomSources[(Math.random() * bloomSources.length) | 0];
+		return { x: r.left + t.x, y: r.top + t.y, color: t.color };
+	}
+
+	function petalColors(): string[] {
+		const out = new Set<string>();
+		for (const f of flowers) {
+			const p = (PETAL as Record<string, { bright: string } | undefined>)[f.color];
+			if (p) out.add(p.bright);
 		}
-		// Already mounted on replay; first open relies on autoGrow.
-		stage?.replay();
+		return [...out, '#ff5b2e', '#d7ff3d', '#f1e9dc'];
 	}
 
-	function ongrown() {
-		if (phase !== 'blooming') return;
-		letterTimer = window.setTimeout(() => {
-			phase = 'letter';
-		}, 450);
+	async function assembleBouquet(from: 'swirl' | 'field') {
+		if (!stage || !fx) return;
+		stage.hold(true);
+		stage.setYaw(0.35);
+		stage.setGrowth(G0);
+		await tick();
+		fx.setAnchor('stage', () => stage?.rect() ?? null);
+		if (!fast && !reduced && flowers.length) {
+			fx.setAttractor(stageCenter);
+			await sleep(from === 'swirl' ? 600 : 200);
+			const snap = stage.snapshot(G0);
+			if (snap && snap.targets.length && !fast) {
+				const coarse = matchMedia('(pointer: coarse)').matches;
+				await fx.assemble(snap.targets, {
+					anchor: 'stage',
+					size: snap.size,
+					spread: 1.25,
+					flight: 1.1,
+					maxParticles: coarse ? 1100 : 2400,
+					from,
+				});
+			}
+			fx.setAttractor(null);
+		}
+		stageShown = true;
+		await sleep(260);
+		fx.fadeAll(420);
+		stage.hold(false);
 	}
 
-	function openEnvelope() {
-		if (phase !== 'sealed') return;
-		// Start music in the same user-gesture turn so autoplay is allowed.
+	async function bloomOpen() {
+		if (!stage) return;
+		phase = 'bloom';
+		await stage.grow(1, fast ? 0 : 3.6);
+		const snap = stage.snapshot(1);
+		bloomSources = (snap?.targets ?? []).filter((t) => !/[|/\\]/.test(t.ch));
+		if (!fast) {
+			stage.kick(0.07);
+			ping('chime');
+		}
+	}
+
+	async function letterArrive() {
+		if (!hasMessage) return;
+		phase = 'letter';
+		letterShown = true;
+		field?.setIntensity(0.32);
+		await tick();
+		await sleep(80);
+		const stacked = innerWidth < 1000;
+		if (stacked && letterSec && !fast) {
+			letterSec.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+			await sleep(750);
+		}
+		const dearP = paper?.revealDear();
+		if (fast || reduced) paper?.showAll();
+		await sleep(400);
+		const m = paper?.measure();
+		if (m && m.chars.length && fx && !reduced) {
+			fx.setAnchor('letter', () => paper?.anchor() ?? null);
+			await fx.letter(m.chars, { anchor: 'letter', font: m.font, color: m.color, sources: bouquetSource, instant: fast || reduced });
+		}
+		await dearP;
+		if (fast || reduced) paper?.showAll();
+		else await paper?.revealSign();
+	}
+
+	async function finale() {
+		phase = 'keep';
+		keepShown = true;
+		field?.setIntensity(0.6);
+		if (!fast && !reduced) {
+			fx?.rain(petalColors(), innerWidth < 700 ? 40 : 80, 4.5);
+			ping('chime', 1.5);
+		}
+	}
+
+	async function run(from: 'swirl' | 'field') {
+		sequencing = true;
+		try {
+			barShown = true;
+			decodeTitle();
+			await assembleBouquet(from);
+			await bloomOpen();
+			await sleep(500);
+			await letterArrive();
+			await sleep(400);
+			await finale();
+		} finally {
+			sequencing = false;
+		}
+	}
+
+	async function open() {
+		if (phase !== 'gate' || !fx) return;
 		startMusic();
 		phase = 'opening';
-		openTimer = window.setTimeout(beginBloom, reduced ? 0 : 1150);
+		if (reduced) {
+			fx.clearEnvelope();
+			gateGone = true;
+			gateMounted = false;
+			fast = true;
+			await run('field');
+			return;
+		}
+		ping('thud');
+		field?.setIntensity(1);
+		await fx.crack();
+		fx.burst();
+		ping('whoosh');
+		gateGone = true;
+		setTimeout(() => (gateMounted = false), 800);
+		field?.setIntensity(0.55);
+		await run('swirl');
 	}
 
-	function advance() {
-		if (phase === 'sealed') {
-			openEnvelope();
+	/** Tap / space during the show: jump to the end of the sequence. */
+	function skip() {
+		if (phase === 'gate') {
+			void open();
 			return;
 		}
-		if (phase === 'opening') {
-			beginBloom();
-			return;
-		}
-		if (phase === 'blooming') {
-			// If the bloom is already done, just reveal the letter.
-			// Calling stage.advance() here would bounce back into this handler and overflow the stack.
-			if (stage?.isGrown()) {
-				phase = 'letter';
-				return;
+		if (!sequencing) return;
+		fast = true;
+		fx?.finish();
+		fx?.fadeAll(250);
+		stage?.setGrowth(1);
+		paper?.showAll();
+		title = titleFull;
+		for (const s of [...sleepers]) s();
+	}
+
+	async function replay() {
+		if (sequencing || !stage || !fx) return;
+		fast = false;
+		sequencing = true;
+		const back = phase;
+		try {
+			startMusic();
+			const snap = stage.snapshot();
+			fx.setAnchor('stage', () => stage?.rect() ?? null);
+			if (snap && !reduced) {
+				fx.fromCells(snap.targets, { anchor: 'stage', size: snap.size, max: 1600 });
+				stageShown = false;
+				const c = stageCenter();
+				fx.burst({ x: c.x, y: c.y + 120 });
+				ping('whoosh');
 			}
-			stage?.advance();
-			if (stage?.isGrown()) phase = 'letter';
+			stageSec?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+			await assembleBouquet('swirl');
+			await bloomOpen();
+			const r = paper?.anchor();
+			if (r) fx.ripple(r.left + r.width / 2, r.top);
+			fx.rain(petalColors(), 50, 3);
+		} finally {
+			sequencing = false;
+			if (phase === 'bloom') phase = back;
 		}
 	}
 
-	function replay() {
-		startMusic();
-		beginBloom();
+	/* ---------------------------------------------------------- actions */
+	async function copyText() {
+		if (!gift || !stage) return;
+		const ok = await copyPlainText(stage.getGrid(), gift.letter.note);
+		status = ok ? 'Copied the bouquet as plain text.' : 'Could not copy this time.';
+	}
+	async function savePng() {
+		if (!gift || !stage) return;
+		await downloadPng(stage.getGrid(), gift.letter.note, 'bloom.txt.png', { plain: styleOf(gift.style) === 'retro' });
+		status = 'Saved a PNG of the bouquet.';
+	}
+	function jump(el: HTMLElement | undefined) {
+		el?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
 	}
 
 	function onkey(e: KeyboardEvent) {
-		if (e.key === ' ' || e.key === 'Spacebar') {
-			e.preventDefault();
-			advance();
+		const t = e.target as HTMLElement | null;
+		if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.tagName === 'A')) return;
+		if (e.key === ' ' || e.key === 'Enter') {
+			if (phase === 'gate' || sequencing) {
+				e.preventDefault();
+				skip();
+			}
 		}
 	}
 
-	async function copyText() {
-		if (!gift) return;
-		const grid = stage?.getGrid();
-		if (!grid) return;
-		const ok = await copyPlainText(grid, gift.letter.note);
-		status = ok ? 'Copied as plain text.' : 'Could not copy this time.';
+	function onPointerMove(e: PointerEvent) {
+		field?.pointer(e.clientX, e.clientY, true);
+		fx?.setPointer(e.clientX, e.clientY, true);
+		if (phase === 'gate' && envBox) {
+			const r = envBox.getBoundingClientRect();
+			fx?.hoverSeal(e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom);
+		}
+	}
+	function onPointerLeave() {
+		field?.pointer(-9999, -9999, false);
+		fx?.setPointer(-9999, -9999, false);
+	}
+	function onPointerDown(e: PointerEvent) {
+		field?.ring(e.clientX, e.clientY);
+		if (phase === 'letter' || phase === 'keep') fx?.ripple(e.clientX, e.clientY);
+		if (e.pointerType !== 'mouse') {
+			// touch: let the glyphs react where the finger is, then relax
+			fx?.setPointer(e.clientX, e.clientY, true);
+			setTimeout(() => fx?.setPointer(-9999, -9999, false), 600);
+		}
 	}
 
-	async function savePng() {
-		if (!gift) return;
-		const grid = stage?.getGrid();
-		if (!grid) return;
-		await downloadPng(grid, gift.letter.note, 'bloom.txt.png', { plain: styleOf(gift.style) === 'retro' });
-		status = 'Saved a PNG of the bouquet.';
+	function relayoutLetter() {
+		const m = paper?.measure();
+		if (m) fx?.relayoutLetter(m.chars);
+	}
+
+	function sizeEnvelope() {
+		if (!gift || !fx || !envBox) return;
+		const vw = innerWidth;
+		const narrow = vw < 560;
+		const cols = narrow ? 32 : 44;
+		const rows = narrow ? 16 : 19;
+		const byW = (Math.min(vw - 48, 660) - 12) / (cols + 1);
+		const byH = Math.max(120, innerHeight - 330) / (rows + 1) / 1.72;
+		const cw = Math.max(5.5, Math.min(14.5, byW, byH));
+		const chh = Math.round(cw * 1.72 * 10) / 10;
+		envSize = { w: Math.round(cw * (cols + 1)), h: Math.round(chh * (rows + 1)) };
+		fx.setAnchor('env', () => envBox?.getBoundingClientRect() ?? null);
+		fx.envelope(envelopeArt(toName, fromName, cols, rows), cw, chh);
 	}
 
 	onMount(() => {
-		if (autoOpen || reduced) {
-			beginBloom();
-			if (music.kind !== 'none') musicOn = true;
+		if (!gift || !fieldCanvas || !fxCanvas) return;
+		field = createField(fieldCanvas, { reduced, level });
+		fx = createFx(fxCanvas, { reduced, level });
+		// keep floating letters out from under the fixed top bar
+		fx.setClipTop(() => (barShown && gateGone ? 46 : 0));
+		if (tuneId) prefetchTune(tuneId).catch(() => (songFailed = true));
+		if (phase === 'gate') {
+			title = reduced ? titleFull : '';
+			decodeTitle(1400);
+			field.setIntensity(0.85);
+			sizeEnvelope();
+		} else {
+			// ?open=1 (automation / stills): no gate, straight into the bloom
+			void run('field');
 		}
+		const onResize = () => {
+			if (phase === 'gate') sizeEnvelope();
+		};
+		addEventListener('resize', onResize);
+		return () => removeEventListener('resize', onResize);
 	});
 
-	onDestroy(clearTimers);
+	onDestroy(() => {
+		cancelAnimationFrame(titleRaf);
+		for (const s of [...sleepers]) s();
+		song?.stop(0.3);
+		fx?.destroy();
+		field?.destroy();
+	});
+
+	const chapters = $derived([
+		{ n: '01', label: 'seal', on: phase === 'gate' || phase === 'opening', el: undefined },
+		{ n: '02', label: 'bloom', on: phase === 'bloom', el: stageSec },
+		{ n: '03', label: 'letter', on: phase === 'letter', el: letterSec },
+		{ n: '04', label: 'keep', on: phase === 'keep', el: keepSec },
+	]);
+	const reached = $derived({ gate: 0, opening: 0, bloom: 1, letter: 2, keep: 3 }[phase]);
 </script>
 
-<svelte:window onkeydown={onkey} />
+<svelte:window onkeydown={onkey} onpointermove={onPointerMove} onpointerdown={onPointerDown} />
+<svelte:document onpointerleave={onPointerLeave} />
 
 <div class="page" data-phase={phase}>
-	<Atmosphere fireflies={true} petals={true} moon={true} fixed={true} />
+	<canvas class="field" bind:this={fieldCanvas} aria-hidden="true"></canvas>
 
 	{#if !gift}
 		<section class="wilted">
-			<pre class="sad" aria-hidden="true">{`    .  .
-   \|/
-    |    the stems came loose
-   / \\
-  '   '`}</pre>
+			<pre aria-hidden="true">{`   .  ·  .
+    \\ | /      the stems
+   -- ✿ --     came loose
+    / | \\
+   '  ·  '`}</pre>
+			<p class="kick">error · 404 petals</p>
 			<h2>This bloom wilted</h2>
-			<p>The gift link looks broken or incomplete. Ask them to send it again, or grow a new one.</p>
-			<a href="#/" class="btn-primary">Make a bouquet</a>
+			<p>The gift link looks broken or incomplete. Ask them to send it again — or grow a new one.</p>
+			<a href="#/" class="cta">✎ Make a bouquet →</a>
 		</section>
 	{:else}
-		<div class="music-slot">
-			<GiftMusic {music} bind:handle={musicHandle} visible={musicOn} tone="night" />
-		</div>
+		<header class="top" class:show={barShown && gateGone}>
+			<a class="mark" href="#/" aria-label="Bloom.txt home">BLOOM<span>.TXT</span></a>
+			<nav class="chapters" aria-label="Chapters">
+				{#each chapters as c, i (c.n)}
+					<button type="button" class:on={c.on} disabled={i > reached || !c.el} onclick={() => jump(c.el)}>
+						<small>{c.n}</small>{c.label}
+					</button>
+				{/each}
+			</nav>
+			{#if tuneId}
+				<GiftPlayer id={tuneId} {song} {muted} failed={songFailed} ontoggle={toggleMute} />
+			{:else}
+				<span></span>
+			{/if}
+		</header>
 
-		{#if phase === 'sealed' || phase === 'opening'}
-			<div class="env-stage">
-				<p class="brand">Bloom.txt</p>
-				<Envelope letter={gift.letter} open={phase === 'opening'} onclick={openEnvelope} tone="night" />
-			</div>
-		{/if}
-
-		{#if phase === 'blooming' || phase === 'letter'}
-			<div class="bloom" class:with-letter={phase === 'letter'}>
-				<div class="bouquet-wrap">
-					<BloomCharms active={phase === 'blooming'} />
-					<BouquetStage
+		<main class="show" class:live={gateGone}>
+			<h1 class="title" aria-label={titleFull}>{title || '\u00a0'}</h1>
+			<div class="grid" class:has-letter={hasMessage}>
+				<section class="stage-sec" class:ghost={!stageShown} bind:this={stageSec} aria-label="The bouquet">
+					<GiftStage
 						bind:handle={stage}
 						{flowers}
 						critters={gift.critters}
@@ -176,221 +476,525 @@
 						{ribbon}
 						{dress}
 						bg={gift.bg ?? ''}
-						autoGrow={true}
 						note={gift.letter.note}
-						{ongrown}
-						onadvance={advance}
-						skin="ether"
-						hint={phase === 'blooming'
-							? 'Growing from the stems — drag to spin, tap or press space to skip ahead'
-							: 'Drag to spin, or replay the bloom from the stems'}
+						label={toName ? `bouquet.txt — for ${toName}` : 'bouquet.txt'}
+						startGrowth={G0}
+						live={gateGone}
+						onadvance={skip}
 					/>
-				</div>
-				{#if phase === 'letter'}
-					<div class="letter-slot">
-						<p class="for">
-							{letter?.to ? `For ${letter.to}` : 'A little bouquet'}
-						</p>
-						<LetterCard letter={gift.letter} tone="night" />
-					</div>
+				</section>
+				{#if hasMessage}
+					<section class="letter-sec" class:shown={letterShown} bind:this={letterSec} aria-label="The letter">
+						<FloatLetter letter={gift.letter} floating={!reduced} bind:handle={paper} onrelayout={relayoutLetter} />
+					</section>
 				{/if}
 			</div>
-			<div class="bar">
+
+			<section class="keep" class:shown={keepShown} bind:this={keepSec} aria-label="Keep it">
+				<p class="kick"><span>04</span> keep it</p>
 				<div class="actions">
-					<button type="button" class="btn-ghost night" onclick={replay}>Replay bloom</button>
-					<button type="button" class="btn-ghost night" onclick={copyText}>Copy as text</button>
-					<button type="button" class="btn-ghost night" onclick={savePng}>Download PNG</button>
-					<a href="#/" class="btn-primary back">Make one back</a>
+					<button type="button" onclick={replay} disabled={sequencing}>↻ Replay the bloom</button>
+					<button type="button" onclick={copyText}>⧉ Copy as text</button>
+					<button type="button" onclick={savePng}>↓ Save PNG</button>
+					<a href="#/" class="cta">✎ Make one back →</a>
 				</div>
-				{#if status}
-					<p class="status" role="status">{status}</p>
-				{/if}
-			</div>
+				{#if status}<p class="status" role="status">{status}</p>{/if}
+				<p class="fine">Grown in Bloom.txt · the whole gift lives in this link</p>
+			</section>
+		</main>
+
+		{#if sequencing && !reduced}
+			<button type="button" class="skip" onclick={skip}>skip ›</button>
+		{/if}
+
+		{#if gateMounted}
+			<section class="gate" class:opening={phase === 'opening'} aria-label="A sealed letter">
+				<div class="gate-top">
+					<span>BLOOM<b>.TXT</b></span>
+					<span>№ 01 · air mail</span>
+				</div>
+				<p class="incoming"><i aria-hidden="true"></i> incoming · a letter in flowers</p>
+				<h1 class="gate-title" aria-label={titleFull}>{title || '\u00a0'}</h1>
+				<button
+					type="button"
+					class="env"
+					bind:this={envBox}
+					style:width="{envSize.w}px"
+					style:height="{envSize.h}px"
+					onclick={open}
+					aria-label="Break the seal and open your letter"
+				></button>
+				<button type="button" class="seal-cta" onclick={open}>✿ Break the seal</button>
+				<p class="hint">
+					{#if fromName}from <b>{fromName}</b> · {/if}tap the seal{#if !reduced} or press space{/if}
+					{#if tuneId}<br /><span class="snd">♪ sound on — a song came with it</span>{/if}
+				</p>
+			</section>
 		{/if}
 	{/if}
+
+	<canvas class="fx" bind:this={fxCanvas} aria-hidden="true"></canvas>
 </div>
 
 <style>
 	.page {
 		position: relative;
 		min-height: 100svh;
-		color: var(--moon);
+		color: #f1e9dc;
+		background:
+			radial-gradient(circle at 1px 1px, rgba(241, 233, 220, 0.07) 1px, transparent 1.5px) 0 0 / 22px 22px,
+			radial-gradient(120% 80% at 50% 0%, #1d1815 0%, #0e0c0b 60%);
+		background-attachment: fixed;
 		overflow-x: clip;
 		isolation: isolate;
 	}
-	.music-slot {
+	.field,
+	.fx {
 		position: fixed;
-		top: 1rem;
-		left: 50%;
-		transform: translateX(-50%);
-		z-index: 8;
-		width: min(100% - 1.5rem, 36rem);
-		display: flex;
-		justify-content: center;
+		inset: 0;
 		pointer-events: none;
 	}
-	.music-slot :global(.dock) {
-		pointer-events: auto;
+	.field {
+		z-index: 0;
 	}
-	.env-stage {
-		position: relative;
-		z-index: 2;
-		min-height: 100svh;
+	.fx {
+		z-index: 30;
+	}
+
+	/* ------------------------------------------------------------- gate */
+	.gate {
+		position: fixed;
+		inset: 0;
+		z-index: 20;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		padding: 5rem 1rem 3rem;
+		justify-content: safe center;
+		gap: 0.9rem;
+		padding: 3.2rem 1rem 1.5rem;
+		background: radial-gradient(90% 70% at 50% 45%, rgba(29, 24, 21, 0.4), rgba(14, 12, 11, 0.92));
+		transition: opacity 0.7s ease;
+		overflow-x: hidden;
+		overflow-y: auto;
 	}
-	.brand {
+	.gate.opening {
+		opacity: 0;
+		pointer-events: none;
+	}
+	.gate-top {
 		position: absolute;
-		top: 1.4rem;
+		top: 0.9rem;
+		left: 1rem;
+		right: 1rem;
+		display: flex;
+		justify-content: space-between;
+		font-family: var(--mono);
+		font-size: 0.68rem;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
+		color: rgba(241, 233, 220, 0.6);
+	}
+	.gate-top b {
+		color: #ff5b2e;
+		font-weight: 400;
+	}
+	.incoming {
+		margin: 0;
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		letter-spacing: 0.2em;
+		text-transform: uppercase;
+		color: #d7ff3d;
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+	}
+	.incoming i {
+		width: 8px;
+		height: 8px;
+		background: #ff5b2e;
+		border-radius: 50%;
+		animation: blink 1.2s steps(2, jump-none) infinite;
+	}
+	@keyframes blink {
+		50% {
+			opacity: 0.2;
+		}
+	}
+	.gate-title,
+	.title {
 		margin: 0;
 		font-family: var(--serif);
 		font-style: italic;
-		font-weight: 600;
-		letter-spacing: 0.04em;
-		color: var(--moon-soft);
-		font-size: 1.05rem;
-	}
-	.bloom {
-		position: relative;
-		z-index: 2;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 1.4rem;
-		width: min(860px, calc(100% - 2rem));
-		margin: 0 auto;
-		padding: 5.5rem 0 9rem;
-		min-height: 100svh;
-		animation: fade 0.9s var(--ease-out) both;
-	}
-	.bloom.with-letter {
-		width: min(860px, calc(100% - 2rem));
-	}
-	.bouquet-wrap {
-		position: relative;
-		width: 100%;
-	}
-	.bloom :global(figcaption) {
-		opacity: 0;
-		height: 0;
-		padding: 0;
-		overflow: hidden;
-		pointer-events: none;
-	}
-	.letter-slot {
-		position: relative;
-		z-index: 3;
-		width: 100%;
-	}
-	.for {
-		margin: 0 0 0.8rem;
-		font-family: var(--serif);
-		font-style: italic;
 		font-weight: 500;
-		font-size: clamp(1.6rem, 4vw, 2.5rem);
-		color: var(--moon);
-		text-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+		letter-spacing: -0.035em;
+		line-height: 0.95;
+		text-align: center;
+		max-width: 100%;
+		overflow-wrap: anywhere;
 	}
-	.bar {
+	.gate-title {
+		font-size: clamp(2.4rem, 8vw, 5.2rem);
+		color: #f1e9dc;
+	}
+	.env {
+		display: block;
+		flex: none;
+		max-width: calc(100vw - 2rem);
+		background: transparent;
+		border: 0;
+		padding: 0;
+		cursor: pointer;
+		margin: 0.4rem 0 0.2rem;
+	}
+	.env:focus-visible {
+		outline: 3px dashed #d7ff3d;
+		outline-offset: 8px;
+	}
+	.seal-cta,
+	.cta {
+		font-family: var(--mono);
+		font-weight: 600;
+		font-size: 0.92rem;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		background: #ff5b2e;
+		color: #14110f;
+		border: 3px solid #14110f;
+		box-shadow: 5px 5px 0 #d7ff3d;
+		padding: 0.8rem 1.3rem;
+		cursor: pointer;
+		text-decoration: none;
+		display: inline-block;
+		transition:
+			transform 0.14s ease,
+			box-shadow 0.14s ease;
+	}
+	.seal-cta:hover,
+	.cta:hover {
+		transform: translate(-2px, -2px);
+		box-shadow: 7px 7px 0 #d7ff3d;
+	}
+	.seal-cta:active,
+	.cta:active {
+		transform: translate(3px, 3px);
+		box-shadow: 1px 1px 0 #d7ff3d;
+	}
+	.seal-cta:focus-visible,
+	.cta:focus-visible {
+		outline: 3px solid #f1e9dc;
+		outline-offset: 3px;
+	}
+	.hint {
+		margin: 0.2rem 0 0;
+		text-align: center;
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+		color: rgba(241, 233, 220, 0.55);
+		line-height: 1.8;
+	}
+	.hint b {
+		color: #f1e9dc;
+		font-weight: 600;
+		text-transform: none;
+		letter-spacing: 0.02em;
+	}
+	.snd {
+		color: #d7ff3d;
+	}
+
+	/* -------------------------------------------------------------- bar */
+	.top {
 		position: fixed;
+		top: 0;
 		left: 0;
 		right: 0;
-		bottom: 0;
-		z-index: 6;
-		padding: 1.6rem 1rem 1.15rem;
-		background: linear-gradient(180deg, transparent, rgba(7, 8, 15, 0.88) 42%);
+		z-index: 25;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.8rem;
+		padding: 0.6rem 0.9rem;
+		opacity: 0;
+		transform: translateY(-6px);
+		transition:
+			opacity 1.4s ease 0.4s,
+			transform 1.4s ease 0.4s;
 		pointer-events: none;
+		background: linear-gradient(180deg, rgba(14, 12, 11, 0.85), rgba(14, 12, 11, 0));
 	}
-	.bar .actions,
-	.bar .status {
+	.top.show {
+		opacity: 1;
+		transform: none;
 		pointer-events: auto;
+	}
+	.mark {
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		letter-spacing: 0.16em;
+		color: #f1e9dc;
+		text-decoration: none;
+	}
+	.mark span {
+		color: #ff5b2e;
+	}
+	.chapters {
+		display: flex;
+		gap: 0.2rem;
+	}
+	.chapters button {
+		font-family: var(--mono);
+		font-size: 0.66rem;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		background: transparent;
+		color: rgba(241, 233, 220, 0.55);
+		border: 1.5px solid transparent;
+		padding: 0.25rem 0.5rem;
+		cursor: pointer;
+		display: flex;
+		gap: 0.35rem;
+		align-items: baseline;
+	}
+	.chapters button small {
+		color: #ff5b2e;
+		font-size: 0.6rem;
+	}
+	.chapters button.on {
+		color: #14110f;
+		background: #f1e9dc;
+		border-color: #14110f;
+		box-shadow: 3px 3px 0 #ff5b2e;
+	}
+	.chapters button.on small {
+		color: #ff5b2e;
+	}
+	.chapters button:disabled {
+		cursor: default;
+		opacity: 0.35;
+	}
+	.chapters button:focus-visible {
+		outline: 2px solid #d7ff3d;
+	}
+
+	/* ------------------------------------------------------------- show */
+	.show {
+		position: relative;
+		z-index: 1;
+		width: min(1320px, 100% - 2rem);
+		margin: 0 auto;
+		padding: 4.2rem 0 4rem;
+		visibility: hidden;
+	}
+	.show.live {
+		visibility: visible;
+	}
+	.title {
+		font-size: clamp(2.3rem, 6.5vw, 4.8rem);
+		margin: 0.4rem 0 1.6rem;
+		color: #f1e9dc;
+		text-shadow: 4px 4px 0 rgba(255, 91, 46, 0.55);
+	}
+	.grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2.4rem;
+		align-items: start;
+	}
+	@media (min-width: 1000px) {
+		.grid.has-letter {
+			grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+			gap: 2.8rem;
+		}
+		.stage-sec {
+			position: sticky;
+			top: 4rem;
+		}
+	}
+	.stage-sec {
+		min-width: 0;
+		display: flex;
+		justify-content: center;
+	}
+	.stage-sec :global(.stage) {
+		width: 100%;
+	}
+	.stage-sec.ghost :global(canvas) {
+		opacity: 0;
+	}
+	.stage-sec :global(canvas) {
+		transition: opacity 0.35s ease;
+	}
+	.letter-sec {
+		min-width: 0;
+		scroll-margin-top: 4rem;
+		opacity: 0;
+		transform: translate(16px, 16px);
+		transition:
+			opacity 0.5s ease,
+			transform 0.6s cubic-bezier(0.2, 1.4, 0.4, 1);
+	}
+	.letter-sec.shown {
+		opacity: 1;
+		transform: none;
+	}
+
+	/* ------------------------------------------------------------- keep */
+	.keep {
+		margin: 3.2rem auto 0;
+		max-width: 880px;
+		text-align: center;
+		opacity: 0;
+		transform: translateY(18px);
+		transition:
+			opacity 0.7s ease,
+			transform 0.7s ease;
+		scroll-margin-top: 4rem;
+	}
+	.keep.shown {
+		opacity: 1;
+		transform: none;
+	}
+	.kick {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.18em;
+		text-transform: uppercase;
+		color: rgba(241, 233, 220, 0.6);
+		margin: 0 0 0.9rem;
+	}
+	.kick span {
+		color: #14110f;
+		background: #d7ff3d;
+		padding: 0.1rem 0.35rem;
+		margin-right: 0.4rem;
 	}
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
 		justify-content: center;
+		gap: 0.7rem;
 	}
-	:global(.btn-ghost.night) {
-		background: #16141c;
-		border-color: rgba(246, 239, 228, 0.18);
-		color: var(--moon);
+	.actions button {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		background: #f1e9dc;
+		color: #14110f;
+		border: 3px solid #14110f;
+		box-shadow: 4px 4px 0 #ff5b2e;
+		padding: 0.7rem 1rem;
+		cursor: pointer;
+		transition:
+			transform 0.14s ease,
+			box-shadow 0.14s ease;
 	}
-	:global(.btn-ghost.night:hover:not(:disabled)) {
-		border-color: rgba(246, 239, 228, 0.4);
+	.actions button:hover:not(:disabled) {
+		transform: translate(-2px, -2px);
+		box-shadow: 6px 6px 0 #ff5b2e;
 	}
-	.back {
-		background: var(--moon);
-		color: #2a2018;
-		box-shadow: 0 12px 28px -14px rgba(255, 230, 200, 0.8);
+	.actions button:active:not(:disabled) {
+		transform: translate(2px, 2px);
+		box-shadow: 1px 1px 0 #ff5b2e;
+	}
+	.actions button:disabled {
+		opacity: 0.5;
+		cursor: progress;
+	}
+	.actions button:focus-visible {
+		outline: 3px solid #d7ff3d;
+		outline-offset: 2px;
 	}
 	.status {
-		margin: 0.45rem 0 0;
-		text-align: center;
-		color: var(--gold);
-		font-size: 0.92rem;
+		margin: 0.9rem 0 0;
+		font-family: var(--mono);
+		font-size: 0.78rem;
+		color: #d7ff3d;
 	}
+	.fine {
+		margin: 1.6rem 0 0;
+		font-family: var(--mono);
+		font-size: 0.64rem;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: rgba(241, 233, 220, 0.4);
+	}
+	.skip {
+		position: fixed;
+		right: 1rem;
+		bottom: 1rem;
+		z-index: 26;
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		background: rgba(20, 17, 15, 0.8);
+		color: rgba(241, 233, 220, 0.75);
+		border: 1.5px solid rgba(241, 233, 220, 0.3);
+		padding: 0.35rem 0.7rem;
+		cursor: pointer;
+	}
+	.skip:hover {
+		color: #d7ff3d;
+		border-color: #d7ff3d;
+	}
+
+	/* ----------------------------------------------------------- wilted */
 	.wilted {
 		position: relative;
 		z-index: 2;
 		text-align: center;
-		max-width: 28rem;
+		max-width: 30rem;
 		margin: 0 auto;
-		padding: 8rem 1.4rem 4rem;
+		padding: 7rem 1.4rem 4rem;
 	}
-	.sad {
+	.wilted pre {
 		margin: 0 auto 1rem;
 		font-family: var(--mono);
-		color: #9aae9c;
+		color: #d7ff3d;
 		font-size: 0.9rem;
-		line-height: 1.2;
+		line-height: 1.25;
+		display: inline-block;
+		text-align: left;
 	}
 	.wilted h2 {
 		margin: 0;
 		font-family: var(--serif);
 		font-style: italic;
 		font-weight: 500;
-		font-size: 2rem;
+		font-size: 2.4rem;
 	}
 	.wilted p {
-		color: var(--moon-soft);
-		margin: 0.6rem auto 1.2rem;
+		color: rgba(241, 233, 220, 0.7);
+		margin: 0.6rem auto 1.4rem;
 	}
-	@keyframes fade {
-		from {
-			opacity: 0;
-			transform: translateY(14px);
+
+	@media (max-width: 760px) {
+		.chapters {
+			display: none;
 		}
-		to {
-			opacity: 1;
-			transform: none;
+		.show {
+			padding-top: 3.6rem;
 		}
-	}
-	@media (min-width: 1280px) {
-		.bloom.with-letter {
-			width: min(1280px, calc(100% - 2rem));
-			display: grid;
-			grid-template-columns: minmax(min(820px, 100%), 1fr) minmax(20rem, 26rem);
-			align-items: center;
-			gap: 2rem;
+		.title {
+			margin-bottom: 1.1rem;
 		}
-	}
-	@media (max-width: 860px) {
-		.bloom,
-		.bloom.with-letter {
-			padding: 4.5rem 0 9.5rem;
-			min-height: auto;
-		}
-		.for {
-			text-align: center;
+		.actions button,
+		.actions .cta {
+			flex: 1 1 calc(50% - 0.7rem);
+			padding: 0.7rem 0.6rem;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.bloom {
-			animation: none;
+		.letter-sec,
+		.keep,
+		.top,
+		.gate {
+			transition: none;
 		}
 	}
 </style>

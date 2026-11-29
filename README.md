@@ -84,7 +84,17 @@ https://your-domain.example/?open=1#/gift/<token>
 
 1. **Builder** — pick from a dozen flower varieties, choose a color, and place them on the bunch. Stems fan automatically. The bouquet spins in 3D (drag to turn it by hand, or pause rotation) and is framed so the whole bunch, stems to blossom, stays in the panel. A Style switch next to the stage picks **3D** (the realistic shaded renderer) or **Retro** (the earlier chunky sprite-style ASCII look). A Detail slider changes how many ASCII cells the stage uses, from large readable glyphs up to the finest grid. Both travel with the gift link and the local draft; older links stay on 3D at full detail. “Surprise me” grows a random bouquet. Replay bloom grows the bunch from the stems and a tied ribbon, then leaves, then each flower opening at its tip. You can also invite ladybugs, bees, and butterflies — they come along in the gift link.
 2. **Letter** — To, From, a short line that prints under the bouquet, a longer message, and a card style (love, birthday, thank you, surprise, just because).
-3. **Share** — copy the gift link. The recipient sees a sealed envelope, taps to open it, and watches the bouquet grow from the stems as it turns (or taps / presses space to skip ahead). Then the letter types itself in. They can also copy the bouquet as plain text or download a PNG.
+3. **Share** — copy the gift link. The recipient gets a little film in four chapters:
+   - **01 Seal** — a paper envelope built from glyph tiles, addressed to them, breathing on a field of drifting glyph pollen that blooms around their cursor. Tapping the wax seal cracks it; the envelope bursts into glyph confetti.
+   - **02 Bloom** — the confetti swirls into a vortex and lands, character by character, as the stems and leaves of the bouquet; then each flower opens. Drag to turn and tilt, pinch or ± to zoom, ❚❚ to pause.
+   - **03 Letter** — their name decodes out of scrambled glyphs, and the letter's characters rise out of the flowers, drift across the page in the flowers' colours and settle into the paper card, where they keep breathing and ripple away from the cursor or a tap.
+   - **04 Keep** — a petal rain, then Replay the bloom, Copy as text, Save PNG and Make one back.
+
+   Space / Enter or "skip ›" jumps to the end; `prefers-reduced-motion` gets a calm, still version.
+
+### Music
+
+The Music tab offers five original songs (Music box, Soft piano, Porch guitar, Lo-fi night, Starlight). They are synthesised offline by `scripts/render-music.py` (numpy + ffmpeg, no samples) into small seamless MP3 loops in `public/music/`, served with the site — nothing streams from YouTube or any third party. Gift links that still carry an old `yt:` value play Soft piano instead. On the gift page the song starts when the seal breaks, and a small ASCII waveform in the top bar mutes / unmutes it.
 
 ### Draw your own & dress the bouquet
 

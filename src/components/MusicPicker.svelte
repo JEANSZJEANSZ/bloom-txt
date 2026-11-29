@@ -1,256 +1,204 @@
 <script lang="ts">
-	import {
-		TUNES,
-		TUNE_IDS,
-		parseYoutubeUrl,
-		playTune,
-		type Music,
-		type TuneHandle,
-		type TuneId,
-	} from '../lib/music';
+	import { onDestroy } from 'svelte';
+	import { TUNES, TUNE_IDS, playSong, unlockAudio, type Music, type SongHandle, type TuneId } from '../lib/music';
 
 	let { music = $bindable() }: { music: Music } = $props();
 
-	let urlDraft = $state(music.kind === 'youtube' ? youtubeDraft(music) : '');
-	let urlError = $state('');
-	let previewing = $state(false);
-	let ctx: AudioContext | null = null;
-	let handle: TuneHandle | null = null;
-
-	function youtubeDraft(m: Extract<Music, { kind: 'youtube' }>): string {
-		const t = m.start ? `?t=${m.start}` : '';
-		return `https://youtu.be/${m.id}${t}`;
-	}
+	let previewing = $state<TuneId | null>(null);
+	let err = $state('');
+	let handle: SongHandle | null = null;
+	let raf = 0;
+	const lv = new Float32Array(8);
+	let bars = $state('▁▁▁▁▁▁▁▁');
+	const BLOCKS = ' ▁▂▃▄▅▆▇█';
 
 	function chooseNone() {
 		stopPreview();
 		music = { kind: 'none' };
-		urlError = '';
 	}
 
 	function chooseTune(id: TuneId) {
 		music = { kind: 'tune', id };
-		urlError = '';
 	}
 
-	function applyUrl() {
-		const parsed = parseYoutubeUrl(urlDraft);
-		if (!parsed) {
-			urlError = 'Paste a YouTube watch, youtu.be, or Shorts link.';
-			return;
-		}
-		urlError = '';
-		stopPreview();
-		music = parsed.start ? { kind: 'youtube', id: parsed.id, start: parsed.start } : { kind: 'youtube', id: parsed.id };
+	function tick() {
+		raf = requestAnimationFrame(tick);
+		if (!handle) return;
+		handle.levels(lv);
+		let s = '';
+		for (const v of lv) s += BLOCKS[Math.max(1, Math.min(8, Math.round(v * 8)))];
+		bars = s;
 	}
 
-	async function togglePreview() {
-		if (music.kind !== 'tune') return;
-		if (previewing) {
+	function preview(id: TuneId) {
+		if (previewing === id) {
 			stopPreview();
 			return;
 		}
-		try {
-			ctx = ctx ?? new AudioContext();
-			if (ctx.state === 'suspended') await ctx.resume();
-			handle = playTune(ctx, music.id);
-			previewing = true;
-		} catch {
-			urlError = 'Could not start audio in this browser.';
+		stopPreview();
+		err = '';
+		if (!unlockAudio()) {
+			err = 'This browser cannot play audio.';
+			return;
 		}
+		chooseTune(id);
+		previewing = id;
+		const h = playSong(id, { fadeIn: 0.4 });
+		handle = h;
+		h.ready.then((ok) => {
+			if (!ok && handle === h) {
+				err = 'The song could not load. Check your connection.';
+				stopPreview();
+			}
+		});
+		if (!raf) raf = requestAnimationFrame(tick);
 	}
 
 	function stopPreview() {
-		handle?.stop();
+		handle?.stop(0.25);
 		handle = null;
-		previewing = false;
+		previewing = null;
+		if (raf) cancelAnimationFrame(raf);
+		raf = 0;
+		bars = '▁▁▁▁▁▁▁▁';
 	}
 
-	$effect(() => {
-		music;
-		// Stop a preview if the sender picks a different option.
-		return () => stopPreview();
-	});
+	onDestroy(stopPreview);
 </script>
 
 <section class="music" aria-labelledby="music-title">
 	<div class="head">
 		<h2 id="music-title">A song for the bloom</h2>
-		<p>It starts when they open the letter, and plays through the bouquet.</p>
+		<p>It starts when they break the seal and plays softly through the letter. Every song is an original, hosted with the gift.</p>
 	</div>
 
 	<div class="choices" role="radiogroup" aria-labelledby="music-title">
-		<button
-			type="button"
-			class="choice"
-			class:on={music.kind === 'none'}
-			role="radio"
-			aria-checked={music.kind === 'none'}
-			onclick={chooseNone}
-		>
-			<span class="title">None</span>
-			<span class="blurb">A quiet letter.</span>
-		</button>
-		{#each TUNE_IDS as id (id)}
-			<button
-				type="button"
-				class="choice"
-				class:on={music.kind === 'tune' && music.id === id}
-				role="radio"
-				aria-checked={music.kind === 'tune' && music.id === id}
-				onclick={() => chooseTune(id)}
-			>
-				<span class="title">{TUNES[id].name}</span>
-				<span class="blurb">{TUNES[id].blurb}</span>
+		<div class="row" class:on={music.kind === 'none'}>
+			<button type="button" class="pick" role="radio" aria-checked={music.kind === 'none'} onclick={chooseNone}>
+				<i aria-hidden="true">·</i>
+				<span class="title">Silence</span>
+				<span class="blurb">A quiet letter.</span>
 			</button>
+		</div>
+		{#each TUNE_IDS as id (id)}
+			{@const on = music.kind === 'tune' && music.id === id}
+			<div class="row" class:on>
+				<button type="button" class="pick" role="radio" aria-checked={on} onclick={() => chooseTune(id)}>
+					<i aria-hidden="true">{TUNES[id].glyph}</i>
+					<span class="title">{TUNES[id].name}</span>
+					<span class="blurb">{TUNES[id].blurb}</span>
+				</button>
+				<button
+					type="button"
+					class="play"
+					aria-label={previewing === id ? `Stop ${TUNES[id].name}` : `Listen to ${TUNES[id].name}`}
+					aria-pressed={previewing === id}
+					onclick={() => preview(id)}
+				>
+					{#if previewing === id}<span class="bars" aria-hidden="true">{bars}</span>■{:else}▶{/if}
+				</button>
+			</div>
 		{/each}
 	</div>
-
-	{#if music.kind === 'tune'}
-		<button type="button" class="preview" onclick={togglePreview}>
-			{previewing ? 'Stop preview' : 'Preview this tune'}
-		</button>
-	{/if}
-
-	<label class="yt">
-		<span>Or paste a YouTube link</span>
-		<div class="row">
-			<input
-				type="url"
-				placeholder="https://youtu.be/… or a Shorts / watch link"
-				bind:value={urlDraft}
-				onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), applyUrl())}
-			/>
-			<button type="button" class="ghost" onclick={applyUrl}>Use link</button>
-		</div>
-		{#if music.kind === 'youtube'}
-			<p class="ok">This gift will play that video when they open the letter.</p>
-		{/if}
-		{#if urlError}
-			<p class="err" role="status">{urlError}</p>
-		{/if}
-	</label>
+	{#if err}<p class="err" role="status">{err}</p>{/if}
 </section>
 
 <style>
 	.music {
-		background: var(--card);
-		border: 1px solid var(--line);
-		border-radius: var(--radius);
-		padding: 0.9rem 1rem 1rem;
-		box-shadow: var(--shadow);
+		padding: 0;
 	}
 	.head h2 {
 		margin: 0;
 		font-size: 0.95rem;
-		font-weight: 800;
 	}
 	.head p {
 		margin: 0.15rem 0 0.7rem;
-		color: var(--ink-soft);
 		font-size: 0.86rem;
+		opacity: 0.75;
 	}
 	.choices {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.4rem;
-	}
-	.choice {
-		text-align: left;
-		border: 1px solid var(--line);
-		background: #fff;
-		border-radius: 14px;
-		padding: 0.55rem 0.65rem;
-		cursor: pointer;
-		font: inherit;
-		color: var(--ink);
-	}
-	.choice:hover:not(.on) {
-		border-color: var(--rose);
-	}
-	.choice.on {
-		border-color: var(--rose);
-		box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--rose);
-		background: #fffaf5;
-	}
-	.choice:focus-visible {
-		outline: 2px solid var(--rose);
-		outline-offset: 2px;
-	}
-	.title {
-		display: block;
-		font-weight: 800;
-		font-size: 0.88rem;
-	}
-	.blurb {
-		display: block;
-		color: var(--ink-soft);
-		font-size: 0.78rem;
-		margin-top: 0.1rem;
-	}
-	.preview,
-	.ghost {
-		margin-top: 0.65rem;
-		border-radius: 999px;
-		font: inherit;
-		font-weight: 700;
-		padding: 0.4rem 0.85rem;
-		cursor: pointer;
-		border: 1px solid var(--line);
-		background: var(--card);
-		color: var(--ink);
-	}
-	.preview {
-		background: var(--rose);
-		border-color: var(--rose);
-		color: #fffaf5;
-	}
-	.preview:focus-visible,
-	.ghost:focus-visible,
-	input:focus-visible {
-		outline: 2px solid var(--rose);
-		outline-offset: 2px;
-	}
-	.yt {
-		display: block;
-		margin-top: 0.85rem;
-	}
-	.yt > span {
-		display: block;
-		font-size: 0.78rem;
-		font-weight: 800;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--ink-soft);
-		margin-bottom: 0.3rem;
+		gap: 0.35rem;
 	}
 	.row {
 		display: flex;
-		gap: 0.4rem;
+		align-items: stretch;
+		border: 2px solid #14110f;
+		background: #f1e9dc;
+		color: #14110f;
+		transition:
+			transform 0.12s ease,
+			box-shadow 0.12s ease;
 	}
-	.row input {
+	.row.on {
+		background: #fff8ec;
+		box-shadow: 4px 4px 0 #ff5b2e;
+		transform: translate(-2px, -2px);
+	}
+	.pick {
 		flex: 1;
 		min-width: 0;
+		display: grid;
+		grid-template-columns: 1.6rem 1fr;
+		column-gap: 0.4rem;
+		align-items: center;
+		text-align: left;
+		border: 0;
+		background: transparent;
+		color: inherit;
 		font: inherit;
-		padding: 0.45rem 0.6rem;
-		border-radius: 12px;
-		border: 1px solid var(--line);
-		background: #fff;
-		color: var(--ink);
+		padding: 0.45rem 0.55rem;
+		cursor: pointer;
 	}
-	.row .ghost {
-		margin-top: 0;
+	.pick i {
+		grid-row: span 2;
+		font-style: normal;
+		font-family: var(--mono);
+		font-size: 1.1rem;
+		text-align: center;
+		color: #ff5b2e;
+	}
+	.title {
+		font-family: var(--mono);
+		font-size: 0.78rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+	}
+	.blurb {
+		font-size: 0.78rem;
+		opacity: 0.7;
+	}
+	.play {
 		flex: none;
+		min-width: 2.6rem;
+		border: 0;
+		border-left: 2px solid #14110f;
+		background: #14110f;
+		color: #d7ff3d;
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		cursor: pointer;
+		padding: 0 0.6rem;
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
 	}
-	.ok,
+	.play[aria-pressed='true'] {
+		background: #ff5b2e;
+		color: #14110f;
+	}
+	.bars {
+		letter-spacing: -0.05em;
+	}
+	.pick:focus-visible,
+	.play:focus-visible {
+		outline: 3px solid #ff5b2e;
+		outline-offset: -3px;
+	}
 	.err {
-		margin: 0.35rem 0 0;
+		margin: 0.4rem 0 0;
 		font-size: 0.82rem;
-	}
-	.ok {
-		color: var(--leaf);
-	}
-	.err {
 		color: #a43333;
 	}
 </style>
