@@ -2,9 +2,10 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { DEFAULT_CRITTERS, DEFAULT_FLOWERS, EMPTY_LETTER } from '../lib/defaults';
 	import { FLOWER_BY_ID } from '../lib/flowers';
-	import { COLOR_ORDER, isHexColor, isPresetColor, PETAL, petalOf } from '../lib/palette';
+	import { COLOR_ORDER, isHexColor, isPresetColor, paintOf, PETAL, petalOf } from '../lib/palette';
 	import { copyPlainText, downloadPng } from '../lib/export';
-	import { giftHash, giftUrl } from '../lib/share';
+	import { encodeGift, giftHash, giftUrl } from '../lib/share';
+	import { requestShortLink } from '../lib/shortlink';
 	import { surpriseBouquet, surpriseCritters } from '../lib/surprise';
 	import { clampDetail, DEFAULT_DETAIL, DEFAULT_STYLE, isRenderStyle, styleOf } from '../lib/look';
 	import { DEFAULT_MUSIC, encodeMusic, musicOf, type Music } from '../lib/music';
@@ -51,7 +52,10 @@
 	import FlowerPreview from './FlowerPreview.svelte';
 	import PctInput from './PctInput.svelte';
 	import ColorPick from './ColorPick.svelte';
+	import WrapSketch from './WrapSketch.svelte';
+	import type { WrapTile } from '../lib/wrapTile';
 	import { forgetSketch } from '../lib/forgetSketch';
+	import { qFrom, qStore } from '../lib/rot3';
 
 	const DRAFT_KEY = 'bloom-txt:draft';
 
@@ -71,6 +75,7 @@
 			const f = r as Placement;
 			if (!f || typeof f !== 'object' || !FLOWER_BY_ID[f.id] || !(isPresetColor(f.color) || isHexColor(f.color))) continue;
 			const p: Placement = { id: f.id, color: f.color };
+			if (!f.custom && f.paint !== f.color && (isPresetColor(f.paint) || isHexColor(f.paint))) p.paint = f.paint;
 			if (f.custom) {
 				const c = cleanCustom(f.custom);
 				if (!c) continue;
@@ -130,6 +135,7 @@
 	let dress: Dress = $state(draft.dress);
 	let selDeco = $state(-1);
 	let bowDrawing = $state(false);
+	let paperDrawing = $state(false);
 	let hudH = $state(0);
 
 	let selected = $state(-1);
@@ -329,6 +335,8 @@
 		if (Math.abs(z) > 0.004) out.z = z;
 		if (Math.abs(s - 1) > 0.004) out.s = s;
 		if (Math.abs(r) > 0.01) out.r = r;
+		const q = qStore(qFrom(t.q));
+		if (q) out.q = q;
 		return Object.keys(out).length ? out : undefined;
 	}
 	function setT(i: number, t: FlowerTransform) {
@@ -401,11 +409,13 @@
 					return hslHex((h.h + 30 * dir + 360) % 360, Math.max(0.5, h.s), clampN(h.l, 0.25, 0.8));
 				};
 				const custom = mapCustomColors(f.custom, shift);
-				flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(custom.petal) } : x));
+				// `color` stays put: it seeds the layout, so the bouquet doesn't reshuffle.
+				flowers = flowers.map((x, j) => (j === i ? { ...x, custom } : x));
 			} else {
-				const k = COLOR_ORDER.indexOf(f.color as (typeof COLOR_ORDER)[number]);
+				const k = COLOR_ORDER.indexOf(paintOf(f) as (typeof COLOR_ORDER)[number]);
 				const color = COLOR_ORDER[(k + dir + COLOR_ORDER.length) % COLOR_ORDER.length];
-				flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
+				setColor(i, color, false);
+				return;
 			}
 		});
 		sfx('pluck', 1 + dir * 0.1);
@@ -423,13 +433,19 @@
 		if (!tintBase || tintBase.i !== i || tintBase.made !== f.custom) tintBase = { i, from: f.custom, made: null };
 		const custom = tintCustom(tintBase.from, hex);
 		tintBase.made = custom;
-		flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(custom.petal) } : x));
+		flowers = flowers.map((x, j) => (j === i ? { ...x, custom } : x));
 	}
 	function setColor(i: number, color: ColorId, pluck = true) {
 		const f = flowers[i];
 		if (!f || f.custom) return;
 		commit(() => {
-			flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
+			// Recolour by `paint` only; `color` seeds the layout and must not change.
+			flowers = flowers.map((x, j) => {
+				if (j !== i) return x;
+				const { paint: _p, ...rest } = x;
+				void _p;
+				return color === x.color ? rest : { ...rest, paint: color };
+			});
 		});
 		if (pluck) sfx('pluck');
 	}
@@ -514,6 +530,11 @@
 		if (phase === 'move') setDeco(i, d);
 		if (phase === 'end') sfx('tick', 0.9);
 	}
+	function onPaper(t: WrapTile) {
+		paperDrawing = false;
+		dress = { ...dress, wrap: 'drawn', tile: t, wrapC: undefined };
+		flash('Wrapped in your paper.');
+	}
 	function onBow(b: DrawnBow) {
 		bowDrawing = false;
 		dress = { ...dress, bow: 'drawn', drawn: b };
@@ -597,7 +618,7 @@
 	}
 	function burstSoon(i: number, at?: { x: number; y: number }) {
 		const f = flowers[i];
-		const color = f?.custom ? `#${f.custom.petal}` : f ? petalOf(f.color).mid : '#ff5b2e';
+		const color = f?.custom ? `#${f.custom.petal}` : f ? petalOf(paintOf(f)).mid : '#ff5b2e';
 		if (at) burst(at.x, at.y, color);
 		requestAnimationFrame(() =>
 			requestAnimationFrame(() => {
@@ -717,13 +738,40 @@
 
 	/* ------------------------------------------------------------ export */
 
-	async function copyLink() {
+	/* Short link (1 year) for the send tab; the long link is the silent fallback. */
+	const shortCache = new Map<string, string | null>();
+	let shortTok = $state('');
+	let shortUrl = $state<string | null>(null);
+	let shortBusy = $state(false);
+	$effect(() => {
+		if (chapter !== 4 || !flowers.length || typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return;
+		const tok = encodeGift(gift);
+		shortTok = tok;
+		if (shortCache.has(tok)) {
+			shortUrl = shortCache.get(tok) ?? null;
+			shortBusy = false;
+			return;
+		}
+		shortUrl = null;
+		shortBusy = true;
+		const timer = setTimeout(async () => {
+			const u = await requestShortLink(tok, location.origin);
+			shortCache.set(tok, u);
+			if (shortTok === tok) {
+				shortUrl = u;
+				shortBusy = false;
+			}
+		}, 400);
+		return () => clearTimeout(timer);
+	});
+
+	async function copyLink(long = false) {
 		if (!flowers.length) return flash('Add at least one flower first.');
-		const url = giftUrl(gift);
+		const url = !long && shortUrl ? shortUrl : giftUrl(gift);
 		try {
 			await navigator.clipboard.writeText(url);
 			sfx('chime');
-			flash('Gift link copied — send it like a letter.', 3200);
+			flash(long || !shortUrl ? 'Long gift link copied — it never expires.' : 'Short gift link copied — send it like a letter.', 3200);
 		} catch {
 			status = url;
 		}
@@ -758,7 +806,7 @@
 	}
 
 	function onkey(e: KeyboardEvent) {
-		if (drawing || bowDrawing || typing(e.target)) return;
+		if (drawing || bowDrawing || paperDrawing || typing(e.target)) return;
 		if (cheats) {
 			if (e.key === 'Escape' || e.key === '?') {
 				e.preventDefault();
@@ -954,7 +1002,7 @@
 		return f.custom ? 'Hand-drawn' : FLOWER_BY_ID[f.id].name;
 	}
 	function flowerHex(f: Placement) {
-		return f.custom ? `#${f.custom.petal}` : petalOf(f.color).mid;
+		return f.custom ? `#${f.custom.petal}` : petalOf(paintOf(f)).mid;
 	}
 </script>
 
@@ -987,7 +1035,7 @@
 			</div>
 			<div class="block">
 				<h3><span>D</span> Wrapping</h3>
-				<DressPanel {dress} part="wrap" onchange={(d) => (dress = d)} />
+				<DressPanel {dress} part="wrap" onchange={(d) => (dress = d)} ondrawpaper={() => (paperDrawing = true)} />
 			</div>
 			<div class="block">
 				<h3><span>E</span> Decorations</h3>
@@ -1008,10 +1056,16 @@
 		<div class="chap reuse"><MusicPicker bind:music /></div>
 	{:else}
 		<div class="chap send">
-			<button type="button" class="big-send" onclick={copyLink} disabled={!flowers.length}>
+			<button type="button" class="big-send" onclick={() => copyLink()} disabled={!flowers.length}>
 				<span>Copy the gift link</span>
-				<small>{linkLength ? `${linkLength.toLocaleString()} characters · everything lives in the link` : 'add a flower first'}</small>
+				<small class="url">{!flowers.length ? 'add a flower first' : shortUrl ? shortUrl.replace(/^https?:\/\//, '') : shortBusy ? 'making a short link…' : `${linkLength.toLocaleString()} characters · everything lives in the link`}</small>
 			</button>
+			{#if flowers.length && shortUrl}
+				<div class="links">
+					<p class="fine">Short link lasts 1 year · long link never expires</p>
+					<button type="button" class="ink ghost" onclick={() => copyLink(true)}>Copy long link <small>({linkLength.toLocaleString()} chars, works forever)</small></button>
+				</div>
+			{/if}
 			<div class="row">
 				<button type="button" class="ink" onclick={previewGift} disabled={!flowers.length}>Preview gift</button>
 				<button type="button" class="ink ghost" onclick={savePng} disabled={!flowers.length}>PNG</button>
@@ -1141,15 +1195,15 @@
 							{#each COLOR_ORDER as c (c)}
 								<button
 									type="button"
-									class:on={sel.color === c}
+									class:on={paintOf(sel) === c}
 									style:--c={PETAL[c].mid}
 									aria-label={PETAL[c].name}
 									onclick={() => setColor(selected, c)}
 								></button>
 							{/each}
 							<ColorPick
-								value={isHexColor(sel.color) ? sel.color.slice(1) : ''}
-								seed={petalOf(sel.color).mid.slice(1)}
+								value={isHexColor(paintOf(sel)) ? paintOf(sel).slice(1) : ''}
+								seed={petalOf(paintOf(sel)).mid.slice(1)}
 								label="Any colour for this flower"
 								onchange={(h) => setFreeColor(selected, h)}
 							/>
@@ -1161,6 +1215,7 @@
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger">+</button>
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲</button>
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳</button>
+						<button type="button" onclick={() => commit(() => setT(selected, {}))} aria-label="Reset position and rotation" title="Back to its spot, unturned">⌂</button>
 						<button type="button" onclick={() => duplicate(selected)} aria-label="Duplicate" title="Duplicate (D)">×2</button>
 						<button type="button" class="del" onclick={() => remove(selected)} aria-label="Remove">✕</button>
 					</div>
@@ -1257,6 +1312,10 @@
 		<FlowerPreview flower={ghost.p} label="" renderStyle={style} width={120} bg={bgOf(bg)} />
 		<span>{flowerName(ghost.p)}</span>
 	</div>
+{/if}
+
+{#if paperDrawing}
+	<WrapSketch initial={dress.tile} {flowers} {ribbon} {dress} bg={bgOf(bg)} onsave={onPaper} onclose={() => (paperDrawing = false)} />
 {/if}
 
 {#if bowDrawing}
@@ -1874,6 +1933,19 @@
 	.big-send small {
 		font-family: var(--mono);
 		font-size: 0.7rem;
+	}
+	.big-send .url {
+		font-size: 0.82rem;
+		overflow-wrap: anywhere;
+	}
+	.links {
+		display: grid;
+		gap: 0.4rem;
+	}
+	.links small {
+		font-family: var(--mono);
+		font-size: 0.68rem;
+		opacity: 0.75;
 	}
 	.big-send:hover:not(:disabled) {
 		transform: translate(-3px, -3px);

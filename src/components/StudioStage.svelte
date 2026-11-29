@@ -25,6 +25,7 @@
 	import { DEFAULT_RIBBON, type RibbonId } from '../lib/ribbon';
 	import { pickDeco, pickFlower, renderBouquet as renderBouquet3d } from '../lib/render';
 	import type { Deco, Dress } from '../lib/dress';
+	import { degOf, gizmoHit, GIZMO_CORE, GIZMO_THIN, qFrom, qStore, ringAngle, ringRotate, snapAngle, trackball, type GizmoAxis, type Quat } from '../lib/rot3';
 	import { pickFlowerRetro, renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
 	import type { CritterPlacement, Placement, RenderStyle } from '../lib/types';
 	import { emptyGrid } from '../lib/stems';
@@ -145,6 +146,14 @@
 			y0: canvasTop + padY + b.r0 * lineHeight,
 			y1: canvasTop + padY + b.r1 * lineHeight,
 		};
+		if (giz.r) {
+			// Keep the card clear of the rotate gizmo too.
+			const m = giz.r + 14;
+			item.x0 = Math.min(item.x0, giz.x - m);
+			item.x1 = Math.max(item.x1, giz.x + m);
+			item.y0 = Math.min(item.y0, giz.y - m);
+			item.y1 = Math.max(item.y1, giz.y + m);
+		}
 		const W = host?.clientWidth ?? 0;
 		const H = host?.clientHeight ?? 0;
 		if (!cardW || !W) {
@@ -272,7 +281,7 @@
 			growth = Math.min(1, growth + dt / GROW_DURATION);
 			if (growth >= 1) finishGrow();
 		}
-		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove') {
+		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot') {
 			yaw += vel * dt;
 			if (autoRotate && selected < 0 && selectedDeco < 0) {
 				const target = reduced ? SLOW_YAW_SPEED : AUTO_YAW_SPEED;
@@ -305,7 +314,7 @@
 			complete: growth >= 1,
 			yaw,
 			time,
-			sway: !reduced && gesture?.kind !== 'move' && gesture?.kind !== 'dmove',
+			sway: !reduced && gesture?.kind !== 'move' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && !gizmoOn(),
 			particles: !reduced,
 			cols,
 			rows,
@@ -313,7 +322,7 @@
 			dress,
 			selected: selected >= 0 ? selected : undefined,
 			selectedDeco: selectedDeco >= 0 ? selectedDeco : undefined,
-			holdCamera: gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove',
+			holdCamera: gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove' || gesture?.kind === 'rot',
 			bloomIn,
 		};
 		const out = look === 'retro' ? renderBouquetRetro(opts) : renderBouquet3d(opts);
@@ -326,6 +335,7 @@
 		if (look === 'retro') drawGrid(ctx, out.grid, '', metrics, 1, tone);
 		else drawGridFast(ctx, out.grid, '', metrics, 1, dpr, tone);
 
+		placeGizmo((out as { selBox?: SelBox }).selBox);
 		if (anchor) placeAnchor(anchor, (out as { selBox?: SelBox }).selBox);
 
 		const sink = (window as unknown as { __bloomStagePerf?: { times: number[]; stamps: number[] } }).__bloomStagePerf;
@@ -341,7 +351,8 @@
 		| { kind: 'spin'; lastX: number; lastT: number; moved: boolean }
 		| { kind: 'move'; index: number; x0: number; y0: number; t0: FlowerTransform; yaw: number; moved: boolean }
 		| { kind: 'pinch'; index: number; d0: number; last: number }
-		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; moved: boolean };
+		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; moved: boolean }
+		| { kind: 'rot'; part: GizmoAxis | 'ball'; index: number; deco: boolean; x0: number; y0: number; lx: number; ly: number; q0: Quat; q: Quat; yaw: number; t0: FlowerTransform; d0?: Deco };
 	let gesture: Gesture | null = null;
 	const pointers = new Map<number, { x: number; y: number }>();
 
@@ -386,6 +397,7 @@
 			advance();
 			return;
 		}
+		if (startGizmo(e)) return;
 		const dhit = pickD(e.clientX, e.clientY);
 		if (dhit >= 0 && dress?.deco?.[dhit]) {
 			if (dhit !== selectedDeco) ondeco?.(dhit);
@@ -413,7 +425,16 @@
 	function onPointerMove(e: PointerEvent) {
 		if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (!gesture) {
-			if (e.pointerType === 'mouse' && !locked && growth >= 1) hoverPick(e.clientX, e.clientY);
+			if (e.pointerType === 'mouse' && !locked && growth >= 1) {
+				const part = gizmoPart(e.clientX, e.clientY, false);
+				if (part !== gHover) gHover = part;
+				if (part) cursor = 'move';
+				else hoverPick(e.clientX, e.clientY);
+			}
+			return;
+		}
+		if (gesture.kind === 'rot') {
+			moveGizmo(gesture, e);
 			return;
 		}
 		if (gesture.kind === 'pinch') {
@@ -511,7 +532,12 @@
 		}
 		gesture = null;
 		cursor = 'grab';
-		if (g.kind === 'dmove') {
+		if (g.kind === 'rot') {
+			gReadout = '';
+			gDrag = null;
+			if (g.deco) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0!, 'end');
+			else onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
+		} else if (g.kind === 'dmove') {
 			if (g.moved) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0, 'end');
 		} else if (g.kind === 'move') {
 			if (g.moved) onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
@@ -537,6 +563,113 @@
 			onscale?.(selected, 1, 'end');
 		}, 260);
 		onscale?.(selected, Math.exp(-e.deltaY * 0.0016), 'move');
+	}
+
+	/* -------------------------------------------------------- rotate gizmo */
+
+	/** Gizmo centre (host px) and radius, refreshed every frame; r = 0 when hidden. */
+	const giz = { x: 0, y: 0, r: 0 };
+	let gizEl = $state<SVGSVGElement>();
+	let gHover = $state<GizmoAxis | 'ball' | null>(null);
+	let gDrag = $state<GizmoAxis | 'ball' | null>(null);
+	let gReadout = $state('');
+	let gR = $state(0);
+	const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+
+	function gizmoOn() {
+		return !locked && growth >= 1 && (selected >= 0 || (selectedDeco >= 0 && look !== 'retro'));
+	}
+
+	function placeGizmo(box: SelBox | undefined) {
+		const h = selected >= 0 ? heads[selected] : selectedDeco >= 0 ? decoHeads[selectedDeco] : undefined;
+		if (!gizmoOn() || !h || h.cx <= -50 || !metrics) {
+			giz.r = 0;
+			if (gizEl) gizEl.style.visibility = 'hidden';
+			if (gR) gR = 0;
+			return;
+		}
+		const { padX, padY, charW, lineHeight } = metrics;
+		const x = canvasLeft + padX + (h.cx + 0.5) * charW;
+		const y = canvasTop + padY + (h.cy + 0.5) * lineHeight;
+		// Size from the item's on-screen box, kept in a comfortable range.
+		const bw = box ? (box.c1 - box.c0) * charW : 60;
+		const bh = box ? (box.r1 - box.r0) * lineHeight : 60;
+		const W = host?.clientWidth ?? 600;
+		let r = Math.max(bw, bh) * 0.62;
+		r = Math.max(coarse ? 56 : 42, Math.min(r, Math.min(150, W * 0.3)));
+		if (gesture?.kind !== 'rot') {
+			giz.x = x;
+			giz.y = y;
+			giz.r = Math.round(r);
+		}
+		if (gR !== giz.r) gR = giz.r;
+		if (gizEl) {
+			gizEl.style.transform = `translate3d(${giz.x.toFixed(1)}px, ${giz.y.toFixed(1)}px, 0)`;
+			gizEl.style.visibility = 'visible';
+		}
+	}
+
+	function hostPt(cx: number, cy: number) {
+		const r = host?.getBoundingClientRect();
+		return { x: cx - (r?.left ?? 0), y: cy - (r?.top ?? 0) };
+	}
+
+	function gizmoPart(cx: number, cy: number, touch: boolean): GizmoAxis | 'ball' | null {
+		if (!giz.r || !gizmoOn()) return null;
+		const p = hostPt(cx, cy);
+		return gizmoHit(giz.x, giz.y, giz.r, p.x, p.y, touch || coarse ? 20 : 9);
+	}
+
+	function startGizmo(e: PointerEvent): boolean {
+		const part = gizmoPart(e.clientX, e.clientY, e.pointerType === 'touch');
+		if (!part) return false;
+		const deco = selected < 0 && selectedDeco >= 0;
+		const index = deco ? selectedDeco : selected;
+		const d0 = deco ? dress?.deco?.[index] : undefined;
+		if (deco && !d0) return false;
+		const t0 = deco ? {} : { ...(flowers[index]?.t ?? {}) };
+		const q0 = qFrom(deco ? d0!.q : t0.q);
+		const p = hostPt(e.clientX, e.clientY);
+		try {
+			host?.setPointerCapture(e.pointerId);
+		} catch {
+			/* not capturable */
+		}
+		gesture = { kind: 'rot', part, index, deco, x0: p.x, y0: p.y, lx: p.x, ly: p.y, q0, q: q0, yaw, t0, d0 };
+		vel = 0;
+		gDrag = part;
+		gReadout = part === 'ball' ? 'free 0°' : `${part.toUpperCase()} 0°`;
+		if (deco) ondecomove?.(index, d0!, 'start');
+		else onmove?.(index, t0, 'start');
+		return true;
+	}
+
+	function moveGizmo(g: Extract<Gesture, { kind: 'rot' }>, e: PointerEvent) {
+		const p = hostPt(e.clientX, e.clientY);
+		let q: Quat;
+		if (g.part === 'ball') {
+			q = trackball(g.q, p.x - g.lx, p.y - g.ly, giz.r, g.yaw);
+			g.lx = p.x;
+			g.ly = p.y;
+			g.q = q;
+			const tot = Math.hypot(p.x - g.x0, p.y - g.y0) / Math.max(8, giz.r);
+			gReadout = `free ${Math.abs(degOf(tot))}°`;
+		} else {
+			const raw = ringAngle(g.part, giz.x, giz.y, giz.r, g.x0, g.y0, p.x, p.y);
+			const a = snapAngle(raw, e.shiftKey);
+			q = ringRotate(g.q0, g.part, a, g.yaw);
+			gReadout = `${g.part.toUpperCase()} ${degOf(a) > 0 ? '+' : ''}${degOf(a)}°${e.shiftKey ? ' · snap' : ''}`;
+		}
+		const qs = qStore(q);
+		if (g.deco && g.d0) {
+			const { q: _old, ...rest } = g.d0;
+			void _old;
+			ondecomove?.(g.index, qs ? { ...rest, q: qs } : rest, 'move');
+		} else {
+			const { q: _old, ...rest } = g.t0;
+			void _old;
+			onmove?.(g.index, qs ? { ...rest, q: qs } : rest, 'move');
+		}
 	}
 
 	let ro: ResizeObserver | undefined;
@@ -589,6 +722,29 @@
 	aria-label="Your bouquet. Drag empty space to spin it, drag a flower to move it, scroll to resize the selected flower. Press ? for shortcuts."
 >
 	<canvas bind:this={canvas}></canvas>
+	{#if gR}
+		<svg
+			bind:this={gizEl}
+			class="gizmo"
+			class:dragging={!!gDrag}
+			width={gR * 2 + 40}
+			height={gR * 2 + 40}
+			viewBox="{-gR - 20} {-gR - 20} {gR * 2 + 40} {gR * 2 + 40}"
+			aria-hidden="true"
+		>
+			<circle class="ball" class:hot={gHover === 'ball' || gDrag === 'ball'} r={gR * 0.82} />
+			<circle class="core" r={gR * GIZMO_CORE} />
+			<ellipse class="ring z" class:hot={gHover === 'z' || gDrag === 'z'} rx={gR} ry={gR} />
+			<ellipse class="ring y" class:hot={gHover === 'y' || gDrag === 'y'} rx={gR} ry={gR * GIZMO_THIN} />
+			<ellipse class="ring x" class:hot={gHover === 'x' || gDrag === 'x'} rx={gR * GIZMO_THIN} ry={gR} />
+			<text class="lbl x" x={gR * GIZMO_THIN + 4} y={-gR + 10}>x</text>
+			<text class="lbl y" x={gR + 4} y={-gR * GIZMO_THIN - 2}>y</text>
+			<text class="lbl z" x={gR * 0.72} y={gR * 0.82}>z</text>
+			{#if gReadout}
+				<text class="read" y={-gR - 8} text-anchor="middle">{gReadout}</text>
+			{/if}
+		</svg>
+	{/if}
 </div>
 
 <style>
@@ -606,5 +762,81 @@
 	}
 	canvas {
 		display: block;
+	}
+	/* Rotate gizmo: dotted ASCII-ish rings, X red / Y green / Z blue. */
+	.gizmo {
+		position: absolute;
+		left: 0;
+		top: 0;
+		translate: -50% -50%;
+		pointer-events: none;
+		overflow: visible;
+		visibility: hidden;
+		font-family: var(--mono, monospace);
+	}
+	.gizmo .ring {
+		fill: none;
+		stroke-width: 2.2;
+		stroke-dasharray: 0.1 6;
+		stroke-linecap: round;
+		opacity: 0.85;
+		transition: stroke-width 0.12s ease, opacity 0.12s ease;
+	}
+	.gizmo .ring.hot {
+		stroke-width: 4;
+		stroke-dasharray: 0.1 4.5;
+		opacity: 1;
+	}
+	.gizmo .x {
+		stroke: #ff4d5c;
+		fill: #ff4d5c;
+	}
+	.gizmo .y {
+		stroke: #3ee66b;
+		fill: #3ee66b;
+	}
+	.gizmo .z {
+		stroke: #4da3ff;
+		fill: #4da3ff;
+	}
+	.gizmo .ring.x,
+	.gizmo .ring.y,
+	.gizmo .ring.z {
+		fill: none;
+	}
+	.gizmo .ball {
+		fill: rgba(255, 255, 255, 0.04);
+		stroke: rgba(255, 255, 255, 0.28);
+		stroke-width: 1;
+		stroke-dasharray: 2 4;
+	}
+	.gizmo .core {
+		fill: none;
+		stroke: rgba(255, 255, 255, 0.35);
+		stroke-width: 1;
+		stroke-dasharray: 1 3;
+	}
+	.gizmo .ball.hot {
+		fill: rgba(255, 255, 255, 0.1);
+		stroke: rgba(255, 255, 255, 0.6);
+	}
+	.gizmo .lbl {
+		stroke: none;
+		font-size: 11px;
+		font-weight: 700;
+	}
+	.gizmo .read {
+		fill: #fff;
+		stroke: #0b0e14;
+		stroke-width: 3px;
+		paint-order: stroke;
+		font-size: 12px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+	}
+	@media (pointer: coarse) {
+		.gizmo .ring {
+			stroke-width: 3;
+		}
 	}
 </style>

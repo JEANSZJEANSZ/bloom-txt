@@ -148,7 +148,11 @@
 		style:left="{pos.x}px"
 		style:top="{pos.y}px"
 		onpointerdown={stop}
+		onpointermove={stop}
 		onpointerup={stop}
+		ontouchstart={stop}
+		ontouchmove={stop}
+		onwheel={stop}
 		onclick={stop}
 		onkeydown={(e) => {
 			e.stopPropagation();

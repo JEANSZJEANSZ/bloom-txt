@@ -6,6 +6,7 @@
 import { GroupBuilder, hexToInt, KIND_DECO, scaleRgb, tube, type Group, type Scene3, type V3 } from './bouquet3d';
 import { DECO_META, type Deco, type DecoId } from './dress';
 import { mulberry32 } from './rng';
+import { qFrom, qMat } from './rot3';
 
 export const DECO_SID = 2000;
 const TAU = Math.PI * 2;
@@ -279,6 +280,34 @@ export function buildDecos(scene: Scene3, decos: Deco[], sp: number): DecoBuild 
 				thread(g, knot, top, sp, 0xd9c9a3);
 				charm(g, o, size, sp, rgb, d.id === 'heart' ? heartIn : starIn);
 				break;
+			}
+		}
+		if (d.q) {
+			// Free 3D turn from the rotate gizmo, about the item's origin.
+			const M = qMat(qFrom(d.q));
+			const P = g.P;
+			const N = g.N;
+			for (let k = 0; k < P.length; k += 3) {
+				const x = P[k] - o.x, y = P[k + 1] - o.y, z = P[k + 2] - o.z;
+				P[k] = o.x + M[0] * x + M[1] * y + M[2] * z;
+				P[k + 1] = o.y + M[3] * x + M[4] * y + M[5] * z;
+				P[k + 2] = o.z + M[6] * x + M[7] * y + M[8] * z;
+				const nx = N[k], ny = N[k + 1], nz = N[k + 2];
+				N[k] = M[0] * nx + M[1] * ny + M[2] * nz;
+				N[k + 1] = M[3] * nx + M[4] * ny + M[5] * nz;
+				N[k + 2] = M[6] * nx + M[7] * ny + M[8] * nz;
+			}
+			const rot = (p: V3): V3 => {
+				const x = p.x - o.x, y = p.y - o.y, z = p.z - o.z;
+				return { x: o.x + M[0] * x + M[1] * y + M[2] * z, y: o.y + M[3] * x + M[4] * y + M[5] * z, z: o.z + M[6] * x + M[7] * y + M[8] * z };
+			};
+			for (const ov of overlays) {
+				if (ov.index !== index) continue;
+				if (ov.kind === 'text') {
+					ov.at = rot(ov.at);
+					const n = ov.normal;
+					ov.normal = { x: M[0] * n.x + M[1] * n.y + M[2] * n.z, y: M[3] * n.x + M[4] * n.y + M[5] * n.z, z: M[6] * n.x + M[7] * n.y + M[8] * n.z };
+				} else ov.pts = ov.pts.map(rot);
 			}
 		}
 		const grp = g.done(KIND_DECO, -5, o, 0);

@@ -18,12 +18,11 @@ import { renderBouquet as renderRetro } from './renderRetro';
 import { AUTO_YAW_SPEED, gridForDetail } from './motion';
 import { DEFAULT_DETAIL, styleOf } from './look';
 import { OCCASION_BY_ID } from './occasions';
-import { petalOf } from './palette';
+import { paintOf, petalOf } from './palette';
 import { envelopeArt } from './envelopeArt';
 import { createFx, type LetterChar, type Target } from './giftFx';
 import { createField } from './glyphField';
 import { decodeFrame, graphemes, wordTokens } from './glyphs';
-import { sfxContext, sfxInto, type Sfx } from './sfx';
 import type { Gift, Grid } from './types';
 
 /* ------------------------------------------------------------ timeline */
@@ -96,11 +95,11 @@ export function planVideo(chars: number, card: boolean, sign: boolean): VideoPla
 /* ---------------------------------------------------------------- mime */
 
 const MIME_PREFS = [
-	'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-	'video/mp4;codecs=avc1,mp4a',
+	// Video only: the recording carries no audio track at all.
+	'video/mp4;codecs=avc1.42E01E',
 	'video/mp4;codecs=avc1',
-	'video/webm;codecs=vp9,opus',
-	'video/webm;codecs=vp8,opus',
+	'video/webm;codecs=vp9',
+	'video/webm;codecs=vp8',
 	'video/webm',
 	// Last: an MP4 of unknown codecs (Chromium without H.264 writes VP9 in MP4).
 	'video/mp4',
@@ -429,29 +428,17 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 	const petalColors = () => {
 		const out = new Set<string>();
 		for (const f of flowers) {
-			const p = petalOf(f.color);
+			const p = petalOf(paintOf(f));
 			if (p) out.add(p.bright);
 		}
 		return [...out, ORANGE, ACID, PAPER];
 	};
 
-	/* ---- sound: only the page's SFX, into the recording ---- */
-	const actx = sfxContext();
-	let dest: MediaStreamAudioDestinationNode | null = null;
-	let bus: GainNode | null = null;
-	try {
-		if (actx) {
-			if (actx.state === 'suspended') void actx.resume();
-			dest = actx.createMediaStreamDestination();
-			bus = actx.createGain();
-			bus.gain.value = 0.9;
-			bus.connect(dest);
-		}
-	} catch {
-		dest = null;
-		bus = null;
-	}
-	const ping = (k: Sfx, pitch = 1) => bus && sfxInto(bus, k, pitch);
+	/* ---- silent: the video has no audio track and plays no sound ---- */
+	const ping = (_k: string, _pitch = 1) => {
+		void _k;
+		void _pitch;
+	};
 	let lastBlip = -1;
 	let blipStep = 0.3;
 	let sceneT = 0;
@@ -889,7 +876,6 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		vtrack = undefined;
 	}
 	const stats = { frames: 0, slow: 0, worstMs: 0, totalMs: 0 };
-	if (dest) for (const tr of dest.stream.getAudioTracks()) stream.addTrack(tr);
 	const rec = new MediaRecorder(stream, { mimeType: o.mime, videoBitsPerSecond: o.light ? 6_000_000 : 12_000_000 });
 	const parts: BlobPart[] = [];
 	rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
@@ -898,11 +884,6 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 
 	const cleanup = () => {
 		for (const tr of stream.getTracks()) tr.stop();
-		try {
-			bus?.disconnect();
-		} catch {
-			/* ignore */
-		}
 		fx.destroy();
 		field.destroy();
 	};

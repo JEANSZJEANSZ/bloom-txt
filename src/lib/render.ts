@@ -303,8 +303,9 @@ const sceneKeyByArray = new WeakMap<Placement[], { sp: number; ribbon: RibbonId;
 /** Everything about a placement that changes its geometry. */
 export function flowerKey(f: Placement): string {
 	let k = `${f.id}:${f.color}`;
+	if (f.paint) k += `~${f.paint}`;
 	if (f.custom) k += `:${customKey(f.custom)}`;
-	if (f.t) k += `@${f.t.x ?? 0},${f.t.y ?? 0},${f.t.z ?? 0},${f.t.s ?? 1},${f.t.r ?? 0}`;
+	if (f.t) k += `@${f.t.x ?? 0},${f.t.y ?? 0},${f.t.z ?? 0},${f.t.s ?? 1},${f.t.r ?? 0}${f.t.q ? `,${f.t.q.join('/')}` : ''}`;
 	return k;
 }
 

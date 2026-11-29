@@ -1,7 +1,8 @@
 import { colorsFor, FLOWER_BY_ID, roleFor } from './flowers';
-import { INKS, STEM } from './palette';
+import { INKS, paintOf, STEM } from './palette';
 import { DEFAULT_RIBBON, ribbonTone, type RibbonId } from './ribbon';
 import { mulberry32, seedFromFlowers } from './rng';
+import { qFrom, qRotate } from './rot3';
 import type { ColorId, ColorRole, FlowerId, Placement } from './types';
 import { customRetroFrames, customRoles } from './customFlower';
 
@@ -183,6 +184,7 @@ function stampFlower(
 	art: string[],
 	petal: ColorId,
 	roles?: Record<ColorRole, string>,
+	turn?: [number, number, number],
 ) {
 	const palette = roles ?? colorsFor(tip.id, petal);
 	const h = art.length;
@@ -192,8 +194,16 @@ function stampFlower(
 	// Vertical plane facing outward from the bouquet axis.
 	const outwardX = Math.sin(tip.angle);
 	const outwardZ = Math.cos(tip.angle);
-	const rightX = Math.cos(tip.angle);
-	const rightZ = -Math.sin(tip.angle);
+	let R = { x: Math.cos(tip.angle), y: 0, z: -Math.sin(tip.angle) };
+	let U = { x: 0, y: 1, z: 0 };
+	let O = { x: outwardX, y: 0, z: outwardZ };
+	if (turn) {
+		// Free 3D turn from the rotate gizmo, about the head's base.
+		const Q = qFrom(turn);
+		R = qRotate(Q, R);
+		U = qRotate(Q, U);
+		O = qRotate(Q, O);
+	}
 
 	for (let row = 0; row < h; row++) {
 		const line = art[row];
@@ -203,13 +213,13 @@ function stampFlower(
 			if (!role) continue;
 			const u = (col - ax) * CHAR_W;
 			const v = (ay - row) * CHAR_H;
-			const x = tip.x + rightX * u + outwardX * 0.02;
-			const y = tip.y + v;
-			const z = tip.z + rightZ * u + outwardZ * 0.02;
+			const x = tip.x + R.x * u + U.x * v + O.x * 0.02;
+			const y = tip.y + R.y * u + U.y * v + O.y * 0.02;
+			const z = tip.z + R.z * u + U.z * v + O.z * 0.02;
 			push(points, x, y, z, ch, palette[role], 'flower', {
-				dx: rightX,
-				dy: 0,
-				dz: rightZ,
+				dx: R.x,
+				dy: R.y,
+				dz: R.z,
 				flowerIndex,
 				frame: frameIndex,
 				phase: (row * 13 + col) * 0.01,
@@ -276,7 +286,7 @@ export function buildScene(flowers: Placement[], fill = 64, ribbon: RibbonId = D
 		const frames = f.custom ? customRetroFrames(f.custom, def.frames.length) : def.frames;
 		const roles = f.custom ? customRoles(f.custom) : undefined;
 		frames.forEach((frame, fi) => {
-			stampFlower(points, tip, i, fi, frame.art, f.color, roles);
+			stampFlower(points, tip, i, fi, frame.art, paintOf(f), roles, f.t?.q);
 		});
 	});
 

@@ -74,6 +74,16 @@ Example path (the token is shorter once compressed):
 
 Open the same origin with no hash (or `#/`) to use the builder. “Preview the gift” in the builder jumps to the reveal page for the bouquet you are editing.
 
+### Short links (optional, Cloudflare Worker + KV)
+
+`worker/index.ts` adds short gift links on top of the static app (`wrangler.jsonc` binds it):
+
+- `POST /api/share {"token": "..."}` → `{"id": "eG1q3GO"}`: stores the token in Workers KV (binding `LINKS`) under a 7-character base62 id derived from the token's SHA-256, so the same gift always gets the same id. Tokens over 64 KB get 413; about 30 shares per minute per IP.
+- `GET /g/<id>` serves the app with the token embedded, and an `og:title` of “A letter in flowers for <name>”.
+- Short links expire after **1 year** (`expirationTtl`, renewed when the same gift is shared again after 30 days). An expired id shows a “this short link has expired, ask the sender for the long link” page.
+
+The long `#/gift/` link never expires and needs no server. Without the worker (any static host, or offline) the Send tab just shows the long link. To deploy: `npx wrangler kv namespace create bloom-links`, put the id in `wrangler.jsonc`, then `npm run build && npx wrangler deploy`.
+
 For screenshots and automation, add `?open=1` to skip the sealed envelope and start the bloom:
 
 ```

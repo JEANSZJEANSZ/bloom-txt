@@ -76,7 +76,7 @@
 <div class="vid">
 	<div class="head">
 		<span class="k">◉ save as video</span>
-		<span class="k dim">9:16 · the reveal, as they saw it</span>
+		<span class="k dim">9:16 · the reveal, as they saw it · silent</span>
 	</div>
 	{#if busy}
 		<p class="prog" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} aria-label="Recording the video">

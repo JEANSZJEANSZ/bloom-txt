@@ -8,6 +8,9 @@ import { flowerMesh, SLOT_COUNT, type FlowerMesh } from './flora3d';
 import { customColors, customMesh, sketchMask, sketchMaskAt, PAD_MAX } from './customFlower';
 import { cleanDress, WRAP_DEFAULT_COLOR, type Dress } from './dress';
 import { mulberry32, seedFromFlowers } from './rng';
+import { paintOf } from './palette';
+import { qFrom, qRotate } from './rot3';
+import { TILE_CELL, tileCell } from './wrapTile';
 import { DEFAULT_RIBBON, ribbonTone, type RibbonId } from './ribbon';
 import type { ColorId, FlowerId, Placement } from './types';
 
@@ -440,10 +443,19 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		const cs = Math.cos(spin);
 		const sn = Math.sin(spin);
 		const X = { x: X0.x * cs + Z0.x * sn, y: X0.y * cs + Z0.y * sn, z: X0.z * cs + Z0.z * sn };
-		const Z = { x: Z0.x * cs - X0.x * sn, y: Z0.y * cs - X0.y * sn, z: Z0.z * cs - X0.z * sn };
-		const m = new Float32Array([X.x, X.y, X.z, Y.x, Y.y, Y.z, Z.x, Z.y, Z.z]);
+		let Z = { x: Z0.x * cs - X0.x * sn, y: Z0.y * cs - X0.y * sn, z: Z0.z * cs - X0.z * sn };
+		let Xf = X;
+		let Yf = Y;
+		if (hand?.q) {
+			// Free 3D turn from the rotate gizmo, about the head's base.
+			const Q = qFrom(hand.q);
+			Xf = qRotate(Q, X);
+			Yf = qRotate(Q, Y);
+			Z = qRotate(Q, Z);
+		}
+		const m = new Float32Array([Xf.x, Xf.y, Xf.z, Yf.x, Yf.y, Yf.z, Z.x, Z.y, Z.z]);
 		const mesh = f.custom ? customMesh(f.custom, sp) : flowerMesh(f.id, sp);
-		const colors = f.custom ? customColors(f.custom) : resolveFlowerColors(f.id, f.color);
+		const colors = f.custom ? customColors(f.custom) : resolveFlowerColors(f.id, paintOf(f));
 		// Slight per-bloom value shift so repeated colours read as separate flowers.
 		const vshift = 0.86 + rng() * 0.2;
 		const palette = new Int32Array(Math.max(SLOT_COUNT, colors.length));
@@ -604,13 +616,18 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 	if (dress.wrap) {
 		const g = new GroupBuilder();
 		const ws = dress.wrap;
-		const base = hexToInt(dress.wrapC ?? WRAP_DEFAULT_COLOR[ws]);
+		const tile = ws === 'drawn' ? dress.tile : undefined;
+		const tileRgb = tile ? [tile.bg, ...tile.ink].map((h) => hexToInt(h)) : null;
+		const base = hexToInt(tile ? tile.bg : (dress.wrapC ?? WRAP_DEFAULT_COLOR[ws]));
 		const dark = scaleRgb(base, 0.82);
 		const light = scaleRgb(base, 1.12);
 		const ink = ws === 'news' ? hexToInt('#6c6a66') : hexToInt('#ffffff');
 		const yb = -0.03;
 		const yTop = tie.y + Math.max(0.12, (domeLow - tie.y) * 0.8);
 		const rT = Math.max(0.14, Rh * 0.85 + 0.06);
+		// Drawn paper repeats a whole number of times around the cone (no seam at
+		// the back): the angle maps to arc length on the top rim.
+		const tileR = tile ? (Math.max(2, Math.round((TAU * rT) / (tile.n * TILE_CELL))) * tile.n * TILE_CELL) / TAU : 0;
 		const rAt = (y: number) => {
 			if (y <= tie.y) return 0.048 + (0.075 - 0.048) * ((tie.y - y) / (tie.y - yb));
 			const t = (y - tie.y) / (yTop - tie.y);
@@ -632,7 +649,8 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 				if (y > yTop + rim) continue;
 				const u = a * r;
 				let rgb = base;
-				if (ws === 'kraft') rgb = Math.floor(u / 0.018) % 2 ? dark : base;
+				if (tile && tileRgb) rgb = tileRgb[tileCell(tile, (a + Math.PI) * tileR, y)] ?? base;
+				else if (ws === 'kraft') rgb = Math.floor(u / 0.018) % 2 ? dark : base;
 				else if (ws === 'paper') rgb = Math.abs(((u * 0.7 + y) / 0.09) % 1) < 0.12 ? light : base;
 				else if (ws === 'dots') {
 					const gu = u / 0.05 - Math.round(u / 0.05);

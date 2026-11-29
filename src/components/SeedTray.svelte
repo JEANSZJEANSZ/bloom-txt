@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { FLOWERS } from '../lib/flowers';
-	import { COLOR_ORDER, isHexColor, PETAL, petalOf } from '../lib/palette';
+	import { petalOf } from '../lib/palette';
 	import { CUSTOM_BASE, nearestColorId, type CustomFlower } from '../lib/customFlower';
 	import { DEFAULT_STYLE } from '../lib/look';
 	import type { ColorId, FlowerId, Placement, RenderStyle } from '../lib/types';
 	import FlowerPreview from './FlowerPreview.svelte';
-	import ColorPick from './ColorPick.svelte';
 
 	let {
 		customs = [],
@@ -32,7 +31,8 @@
 	} = $props();
 	const pw = $derived(compact ? 92 : 128);
 
-	let colors = $state<Record<string, ColorId>>(Object.fromEntries(FLOWERS.map((f) => [f.id, f.defaultColor])));
+	/** New flowers are planted in their default colour; recolour them from the edit card. */
+	const colors: Record<string, ColorId> = Object.fromEntries(FLOWERS.map((f) => [f.id, f.defaultColor]));
 	let hover = $state<string | null>(null);
 	let track: HTMLDivElement | undefined;
 
@@ -41,7 +41,7 @@
 
 	function down(e: PointerEvent, p: Placement) {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		if ((e.target as HTMLElement).closest('.dot, .forget, .pick, .cp')) return;
+		if ((e.target as HTMLElement).closest('.forget, .pick')) return;
 		const el = e.currentTarget as HTMLElement;
 		press = { p, x: e.clientX, y: e.clientY, id: e.pointerId, el, grabbed: false };
 		// Keep receiving moves after a quick flick leaves the packet.
@@ -67,7 +67,7 @@
 		const pr = press;
 		press = null;
 		if (!pr || pr.id !== e.pointerId || pr.grabbed) return;
-		if ((e.target as HTMLElement).closest('.dot, .forget')) return;
+		if ((e.target as HTMLElement).closest('.forget')) return;
 		onpick(p, (e.currentTarget as HTMLElement).getBoundingClientRect());
 	}
 	function key(e: KeyboardEvent, p: Placement) {
@@ -138,7 +138,7 @@
 				class="packet"
 				role="button"
 				tabindex="0"
-				aria-label="{f.name}, {petalOf(colors[f.id]).name}. Enter to add."
+				aria-label="{f.name}. Enter to add."
 				style:--tint={petalOf(colors[f.id]).mid}
 				onpointerdown={(e) => down(e, p)}
 				onpointermove={moveP}
@@ -152,31 +152,6 @@
 				<span class="num">{String(i + 1).padStart(2, '0')}</span>
 				<FlowerPreview flower={p} label="" {renderStyle} width={pw} short={compact} spin={hover === f.id} />
 				<span class="name">{f.name}</span>
-				<span class="dots" role="radiogroup" aria-label="{f.name} colour">
-					{#each COLOR_ORDER as col (col)}
-						<button
-							type="button"
-							class="dot"
-							class:on={colors[f.id] === col}
-							style:--c={PETAL[col].mid}
-							role="radio"
-							aria-checked={colors[f.id] === col}
-							aria-label={PETAL[col].name}
-							onpointerdown={(e) => e.stopPropagation()}
-							onclick={(e) => {
-								e.stopPropagation();
-								colors[f.id] = col;
-							}}
-						></button>
-					{/each}
-					<ColorPick
-						size="sm"
-						value={isHexColor(colors[f.id]) ? colors[f.id].slice(1) : ''}
-						seed={petalOf(colors[f.id]).mid.slice(1)}
-						label="Any colour for {f.name}"
-						onchange={(h) => (colors[f.id] = `#${h}`)}
-					/>
-				</span>
 			</div>
 		{/each}
 	</div>
@@ -286,23 +261,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.dots {
-		display: flex;
-		gap: 3px;
-	}
-	.dot {
-		width: 11px;
-		height: 11px;
-		padding: 0;
-		border-radius: 50%;
-		border: 1.5px solid var(--s-ink);
-		background: var(--c);
-		cursor: pointer;
-	}
-	.dot.on {
-		transform: scale(1.35);
-		box-shadow: 0 0 0 1.5px var(--s-paper), 0 0 0 3px var(--s-ink);
-	}
 	.draw {
 		background: var(--s-accent);
 		justify-content: center;
@@ -375,14 +333,6 @@
 
 		.name {
 			font-size: 0.92rem;
-		}
-		.dot {
-			width: 8px;
-			height: 8px;
-			border-width: 1px;
-		}
-		.dots {
-			gap: 2px;
 		}
 		.draw .big {
 			font-size: 1.35rem;

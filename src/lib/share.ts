@@ -9,6 +9,7 @@ import { decodeDress, encodeDress } from './dress';
 import { CUSTOM_BASE, customKey, decodeCustom, encodeCustom, isHex6, MAX_CUSTOM_FLOWERS, type CustomFlower } from './customFlower';
 import type { ColorId, CritterId, FlowerTransform, FlowerTuple, Gift, GiftPayload, OccasionId, Placement } from './types';
 import { LIMITS } from './types';
+import { qFromInts, qToInts } from './rot3';
 
 const OCCASIONS: OccasionId[] = ['love', 'birthday', 'thanks', 'surprise', 'because'];
 
@@ -44,8 +45,8 @@ export function transformTuple(t?: FlowerTransform): number[] {
 	const s = Math.round(Math.max(T_LIMIT.sMin, Math.min(T_LIMIT.sMax, t.s ?? 1)) * 100);
 	let r = Math.round((((t.r ?? 0) * 180) / Math.PI) % 360);
 	if (r < 0) r += 360;
-	const out = [q(t.x), q(t.y), q(t.z), s, r];
-	const def = [0, 0, 0, 100, 0];
+	const out = [q(t.x), q(t.y), q(t.z), s, r, ...qToInts(t.q)];
+	const def = [0, 0, 0, 100, 0, 0, 0, 0];
 	while (out.length && out[out.length - 1] === def[out.length - 1]) out.pop();
 	return out;
 }
@@ -65,6 +66,8 @@ export function transformFrom(rest: unknown[]): FlowerTransform | undefined {
 	if (z) t.z = z;
 	if (s !== 1) t.s = s;
 	if (r) t.r = r;
+	const qq = rest.length > 5 ? qFromInts(rest.slice(5, 8)) : undefined;
+	if (qq) t.q = qq;
 	return Object.keys(t).length ? t : undefined;
 }
 
@@ -100,7 +103,8 @@ export function toPayload(gift: Gift): GiftPayload {
 			}
 			id = `~${ix}`;
 		}
-		payload.f.push([id, colorTo(p.color), ...transformTuple(p.t)]);
+		const paint = p.paint && p.paint !== p.color && colorFrom(colorTo(p.paint)) ? `-${colorTo(p.paint)}` : '';
+		payload.f.push([id, colorTo(p.color) + paint, ...transformTuple(p.t)]);
 	}
 	if (pool.length) payload.cf = pool.map(encodeCustom);
 	if (critters.length) payload.c = critters;
@@ -122,8 +126,11 @@ export function fromPayload(p: GiftPayload): Gift {
 	const flowers: Placement[] = [];
 	for (const tuple of Array.isArray(p.f) ? p.f.slice(0, LIMITS.flowers) : []) {
 		if (!Array.isArray(tuple)) continue;
-		const color = colorFrom(tuple[1]);
+		const [c0, p0] = typeof tuple[1] === 'string' ? tuple[1].split('-', 2) : [];
+		const color = colorFrom(c0);
 		if (!color) continue;
+		const paint = p0 ? colorFrom(p0) : null;
+		const pt = paint && paint !== color ? { paint } : {};
 		const [id, , ...rest] = tuple as FlowerTuple;
 		const t = transformFrom(rest);
 		if (typeof id === 'string' && id.startsWith('~')) {
@@ -131,7 +138,7 @@ export function fromPayload(p: GiftPayload): Gift {
 			if (!custom) continue;
 			flowers.push({ id: CUSTOM_BASE, color, custom, ...(t ? { t } : {}) });
 		} else if (isFlowerId(id)) {
-			flowers.push({ id, color, ...(t ? { t } : {}) });
+			flowers.push({ id, color, ...pt, ...(t ? { t } : {}) });
 		}
 	}
 

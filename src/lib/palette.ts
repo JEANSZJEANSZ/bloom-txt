@@ -168,3 +168,8 @@ export function petalOf(c: ColorId | string): PetalTone {
 export function swatchOf(c: ColorId | string): string {
 	return petalOf(c).mid;
 }
+
+/** The colour a placement is painted with: its `paint` if set, else its planted colour. */
+export function paintOf(f: { color: ColorId; paint?: ColorId }): ColorId {
+	return f.paint && (isPresetColor(f.paint) || isHexColor(f.paint)) ? f.paint : f.color;
+}

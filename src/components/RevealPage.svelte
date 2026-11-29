@@ -8,7 +8,7 @@
 	import VideoSave from './VideoSave.svelte';
 	import { DEFAULT_RIBBON } from '../lib/ribbon';
 	import { decodeGift } from '../lib/share';
-	import { petalOf } from '../lib/palette';
+	import { paintOf, petalOf } from '../lib/palette';
 	import { sfx, unlockSfx, type Sfx } from '../lib/sfx';
 	import { envelopeArt } from '../lib/envelopeArt';
 	import { createFx, type FxHandle, type Target } from '../lib/giftFx';
@@ -208,7 +208,7 @@
 	function petalColors(): string[] {
 		const out = new Set<string>();
 		for (const f of flowers) {
-			const p = petalOf(f.color);
+			const p = petalOf(paintOf(f));
 			if (p) out.add(p.bright);
 		}
 		return [...out, '#ff5b2e', '#d7ff3d', '#f1e9dc'];

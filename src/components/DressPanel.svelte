@@ -21,12 +21,14 @@
 		part,
 		onchange,
 		ondrawbow,
+		ondrawpaper,
 		onadddeco,
 	}: {
 		dress: Dress;
 		part: 'bow' | 'wrap' | 'deco';
 		onchange: (d: Dress) => void;
 		ondrawbow?: () => void;
+		ondrawpaper?: () => void;
 		onadddeco?: (id: DecoId) => void;
 	} = $props();
 
@@ -50,6 +52,10 @@
 		set({ bow: b });
 	}
 	function setWrap(w: WrapStyle) {
+		if (w === 'drawn' && !dress.tile) {
+			ondrawpaper?.();
+			return;
+		}
 		set({ wrap: w, wrapC: undefined });
 	}
 </script>
@@ -94,13 +100,13 @@
 				aria-checked={wrap === w}
 				class:on={wrap === w}
 				onclick={() => setWrap(w)}
-				style:--c={w === 'none' ? 'transparent' : `#${WRAP_DEFAULT_COLOR[w]}`}
+				style:--c={w === 'none' ? 'transparent' : w === 'drawn' ? `#${dress.tile?.bg ?? WRAP_DEFAULT_COLOR.drawn}` : `#${WRAP_DEFAULT_COLOR[w]}`}
 			>
 				<i class="sw"></i>{WRAP_LABEL[w]}
 			</button>
 		{/each}
 	</div>
-	{#if wrap !== 'none'}
+	{#if wrap !== 'none' && wrap !== 'drawn'}
 		<div class="row">
 			<span class="lbl">Paper</span>
 			<div class="chips">
@@ -122,6 +128,7 @@
 			</div>
 		</div>
 	{/if}
+	<button type="button" class="cta" onclick={() => ondrawpaper?.()}>✎ {dress.tile ? 'Redraw my paper' : 'Draw my paper'}</button>
 {:else}
 	<p class="fine">Tap to add, then drag it on the stage. <b>{n}/{MAX_DECOS}</b></p>
 	<div class="decos">

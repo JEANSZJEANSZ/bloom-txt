@@ -1,3 +1,5 @@
+import { cleanTile, decodeTile, encodeTile, type TilePayload, type WrapTile } from './wrapTile';
+import { qFrom, qFromInts, qStore, qToInts } from './rot3';
 /**
  * Bouquet "dress": bow style, a hand-drawn bow, wrapping paper and little
  * decorations (butterflies, gift tag, pearls, charms…). Everything is
@@ -16,8 +18,8 @@ export const BOW_LABEL: Record<BowStyle, string> = {
 	none: 'No bow',
 };
 
-export type WrapStyle = 'none' | 'kraft' | 'paper' | 'dots' | 'lace' | 'news';
-export const WRAP_STYLES: WrapStyle[] = ['none', 'kraft', 'paper', 'dots', 'lace', 'news'];
+export type WrapStyle = 'none' | 'kraft' | 'paper' | 'dots' | 'lace' | 'news' | 'drawn';
+export const WRAP_STYLES: WrapStyle[] = ['none', 'kraft', 'paper', 'dots', 'lace', 'news', 'drawn'];
 export const WRAP_LABEL: Record<WrapStyle, string> = {
 	none: 'None',
 	kraft: 'Kraft',
@@ -25,6 +27,7 @@ export const WRAP_LABEL: Record<WrapStyle, string> = {
 	dots: 'Polka',
 	lace: 'Lace',
 	news: 'Newsprint',
+	drawn: 'My paper',
 };
 export const WRAP_DEFAULT_COLOR: Record<WrapStyle, string> = {
 	none: 'ffffff',
@@ -33,6 +36,7 @@ export const WRAP_DEFAULT_COLOR: Record<WrapStyle, string> = {
 	dots: '8fc8ff',
 	lace: 'f8f3ea',
 	news: 'e9e4d8',
+	drawn: 'f8f3ea',
 };
 
 export type DecoId = 'butterfly' | 'tag' | 'streamer' | 'sparkle' | 'pearls' | 'breath' | 'heart' | 'star';
@@ -54,6 +58,8 @@ export const MAX_BOW_STROKES = 10;
 
 export type Deco = {
 	id: DecoId;
+	/** Free 3D turn from the rotate gizmo: unit quaternion [x, y, z] (w ≥ 0), around the item's origin. */
+	q?: [number, number, number];
 	/** Colour, hex without '#'; missing = the item's default. */
 	c?: string;
 	/** Offset from the item's home spot (world units, ±0.8). */
@@ -82,6 +88,8 @@ export type Dress = {
 	drawn?: DrawnBow;
 	wrap?: WrapStyle;
 	wrapC?: string;
+	/** Hand-drawn repeating paper (used when wrap = 'drawn'). */
+	tile?: WrapTile;
 	deco?: Deco[];
 };
 
@@ -115,6 +123,8 @@ export function cleanDeco(d: unknown): Deco | null {
 	if (Math.abs(y) >= 0.005) out.y = Math.round(y * 100) / 100;
 	if (Math.abs(z) >= 0.005) out.z = Math.round(z * 100) / 100;
 	if (Math.abs(s - 1) >= 0.005) out.s = Math.round(s * 100) / 100;
+	const q = qStore(qFrom(r.q));
+	if (q) out.q = q;
 	if (r.id === 'tag') {
 		const t = cleanTagText(r.text);
 		if (t) out.text = t;
@@ -158,8 +168,11 @@ export function cleanDress(d: unknown): Dress | undefined {
 	if (out.bow === 'drawn' && !drawn) delete out.bow;
 	if (r.wrap && WRAP_STYLES.includes(r.wrap) && r.wrap !== 'none') {
 		out.wrap = r.wrap;
-		if (isHex6(r.wrapC) && r.wrapC !== WRAP_DEFAULT_COLOR[r.wrap]) out.wrapC = r.wrapC;
+		if (r.wrap !== 'drawn' && isHex6(r.wrapC) && r.wrapC !== WRAP_DEFAULT_COLOR[r.wrap]) out.wrapC = r.wrapC;
 	}
+	const tile = cleanTile(r.tile);
+	if (tile) out.tile = tile;
+	if (out.wrap === 'drawn' && !tile) delete out.wrap;
 	if (Array.isArray(r.deco)) {
 		const deco = r.deco.map(cleanDeco).filter((x): x is Deco => !!x).slice(0, MAX_DECOS);
 		if (deco.length) out.deco = deco;
@@ -175,8 +188,10 @@ export type DressPayload = {
 	d?: [string, string, string[], number];
 	w?: string;
 	wc?: string;
+	/** Drawn paper tile: [n, paper, inks, packed cells, half-drop?]. */
+	t?: TilePayload;
 	/** Decorations: [code, colour or '', x, y, z (hundredths), scale %, text?]. */
-	x?: (string | number)[][];
+	x?: (string | number | number[])[][];
 };
 
 function encStrokes(strokes: number[][]): string {
@@ -196,9 +211,10 @@ export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
 	}
 	if (d.wrap) p.w = d.wrap;
 	if (d.wrapC) p.wc = d.wrapC;
+	if (d.tile) p.t = encodeTile(d.tile);
 	if (d.deco) {
 		p.x = d.deco.map((x) => {
-			const row: (string | number)[] = [
+			const row: (string | number | number[])[] = [
 				DECO_META[x.id].code,
 				x.c ?? '',
 				Math.round((x.x ?? 0) * 100),
@@ -206,7 +222,8 @@ export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
 				Math.round((x.z ?? 0) * 100),
 				Math.round((x.s ?? 1) * 100),
 			];
-			if (x.text) row.push(x.text);
+			if (x.q) row.push(x.text ?? '', qToInts(x.q));
+			else if (x.text) row.push(x.text);
 			else {
 				const def: (string | number)[] = ['', '', 0, 0, 0, 100];
 				while (row.length > 1 && row[row.length - 1] === def[row.length - 1]) row.pop();
@@ -238,6 +255,7 @@ export function decodeDress(p: unknown): Dress | undefined {
 	}
 	if (typeof r.w === 'string') d.wrap = r.w as WrapStyle;
 	if (typeof r.wc === 'string') d.wrapC = r.wc;
+	if (r.t) d.tile = decodeTile(r.t);
 	if (Array.isArray(r.x)) {
 		d.deco = [];
 		for (const row of r.x.slice(0, MAX_DECOS)) {
@@ -252,7 +270,8 @@ export function decodeDress(p: unknown): Dress | undefined {
 				y: n(3, 0) / 100,
 				z: n(4, 0) / 100,
 				s: n(5, 100) / 100,
-				...(typeof row[6] === 'string' ? { text: row[6] } : {}),
+				...(typeof row[6] === 'string' && row[6] ? { text: row[6] } : {}),
+				...(Array.isArray(row[7]) ? { q: qFromInts(row[7]) } : {}),
 			});
 		}
 	}

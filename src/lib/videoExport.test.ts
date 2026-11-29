@@ -30,10 +30,10 @@ describe('video timeline (the receiver sequence)', () => {
 
 describe('video format', () => {
 	it('prefers H.264 MP4 and falls back to WebM', () => {
-		expect(pickMime((t) => t.startsWith('video/mp4'))).toBe('video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+		expect(pickMime((t) => t.startsWith('video/mp4'))).toBe('video/mp4;codecs=avc1.42E01E');
 		expect(pickMime((t) => t === 'video/mp4')).toBe('video/mp4');
-		expect(pickMime((t) => t === 'video/mp4' || t.startsWith('video/webm'))).toBe('video/webm;codecs=vp9,opus');
-		expect(pickMime((t) => t === 'video/webm;codecs=vp8,opus' || t === 'video/webm')).toBe('video/webm;codecs=vp8,opus');
+		expect(pickMime((t) => t === 'video/mp4' || t.startsWith('video/webm'))).toBe('video/webm;codecs=vp9');
+		expect(pickMime((t) => t === 'video/webm;codecs=vp8' || t === 'video/webm')).toBe('video/webm;codecs=vp8');
 		expect(pickMime(() => false)).toBeNull();
 		expect(
 			pickMime(() => {

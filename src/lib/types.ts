@@ -81,13 +81,25 @@ export type FlowerTransform = {
 	z?: number;
 	/** Head scale multiplier (0.5–1.8). */
 	s?: number;
-	/** Spin around the flower's own axis, radians. */
+	/** Spin around the flower's own axis, radians (the edit card's twist = roll). */
 	r?: number;
+	/**
+	 * Free 3D turn from the rotate gizmo: unit quaternion [x, y, z] (w ≥ 0),
+	 * world space, applied around the head's base after the automatic pose.
+	 */
+	q?: [number, number, number];
 };
 
 export type Placement = {
 	id: FlowerId;
 	color: ColorId;
+	/**
+	 * Colour the flower is painted with when it was recoloured in the studio:
+	 * a preset name or a free '#rrggbb'. `color` keeps the colour it was
+	 * planted with, because the layout is seeded by id + `color`, so
+	 * recolouring never reshuffles the bouquet.
+	 */
+	paint?: ColorId;
 	/** A hand-drawn flower; `id` is then the layout base ('daisy'). */
 	custom?: import('./customFlower').CustomFlower;
 	/** Optional hand placement from the studio. */
