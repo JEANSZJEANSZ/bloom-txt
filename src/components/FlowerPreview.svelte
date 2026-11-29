@@ -1,80 +1,115 @@
 <script lang="ts">
-	import { drawGrid, drawGridFast, measureGrid, waitForFonts } from '../lib/draw';
+	import { onDestroy } from 'svelte';
+	import { drawGrid, drawGridFast, measureGrid, stageBg, waitForFonts } from '../lib/draw';
 	import { DEFAULT_STYLE, styleOf } from '../lib/look';
 	import { renderBouquet as renderBouquet3d } from '../lib/render';
 	import { renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
-	import type { ColorId, FlowerId, RenderStyle } from '../lib/types';
+	import type { Placement, RenderStyle } from '../lib/types';
 
+	/**
+	 * A tiny live render of one flower head. Still by default; turns slowly
+	 * while `spin` is on (hover / focus), at a light ~24fps.
+	 */
 	let {
-		id,
-		color,
+		flower,
 		label,
 		renderStyle = DEFAULT_STYLE,
-	}: { id: FlowerId; color: ColorId; label: string; renderStyle?: RenderStyle } = $props();
+		width = 150,
+		spin = false,
+		bg = '14110f',
+		short = false,
+	}: { flower: Placement; label: string; renderStyle?: RenderStyle; width?: number; spin?: boolean; bg?: string; short?: boolean } = $props();
 
 	const look = $derived(styleOf(renderStyle));
-	const grid = $derived(look === 'retro' ? { cols: 36, rows: 24 } : { cols: 80, rows: 64 });
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let ready = $state(false);
+	let raf = 0;
+	let yaw = 0.35;
+	let last = 0;
 
 	$effect(() => {
 		waitForFonts().then(() => (ready = true));
 	});
 
-	$effect(() => {
+	function draw() {
 		const c = canvas;
 		if (!c || !ready) return;
-		const ctx = c.getContext('2d', { willReadFrequently: true });
+		const ctx = c.getContext('2d');
 		if (!ctx) return;
-		const { cols, rows } = grid;
-		const m = measureGrid(ctx, cols, rows, 214, '');
-		const dpr = Math.min(2, window.devicePixelRatio || 1);
-		c.width = Math.round(m.width * dpr);
-		c.height = Math.round(m.height * dpr);
-		c.style.width = `${m.width}px`;
-		c.style.height = `${m.height}px`;
-		if (look === 'retro') {
-			const r = renderBouquetRetro({
-				flowers: [{ id, color }],
-				complete: true,
-				growth: 1,
-				focus: true,
-				yaw: 0.15,
-				time: 0,
-				cols,
-				rows,
-				fill: 0,
-				particles: false,
-				sway: false,
-			});
-			drawGrid(ctx, r.grid, '', m, 1);
-		} else {
-			const r = renderBouquet3d({
-				flowers: [{ id, color }],
-				complete: true,
-				growth: 1,
-				focus: true,
-				yaw: 0,
-				time: 0,
-				cols,
-				rows,
-				stars: false,
-				particles: false,
-				sway: false,
-			});
-			drawGridFast(ctx, r.grid, '', m, 1, dpr);
+		const retro = look === 'retro';
+		const cols = retro ? 30 : 58;
+		// `short`: a wide head-only crop for compact packets.
+		const rows = retro ? (short ? 11 : 18) : short ? 22 : 40;
+		const m = measureGrid(ctx, cols, rows, width, '');
+		const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+		const w = Math.round(m.width * dpr);
+		if (c.width !== w) {
+			c.width = w;
+			c.height = Math.round(m.height * dpr);
+			c.style.width = `${m.width}px`;
+			c.style.height = `${m.height}px`;
 		}
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		const opts = {
+			flowers: [flower],
+			complete: true,
+			growth: 1,
+			focus: true,
+			yaw,
+			time: 0,
+			cols,
+			rows,
+			stars: false,
+			particles: false,
+			sway: false,
+			fill: retro ? 0 : undefined,
+		};
+		const tone = stageBg(bg);
+		if (retro) drawGrid(ctx, renderBouquetRetro(opts).grid, '', m, 1, tone);
+		else drawGridFast(ctx, renderBouquet3d(opts).grid, '', m, 1, dpr, tone);
+	}
+
+	function loop(ts: number) {
+		raf = 0;
+		if (!spin) return;
+		raf = requestAnimationFrame(loop);
+		if (ts - last < 40) return;
+		const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0.04;
+		last = ts;
+		yaw += dt * 1.6;
+		draw();
+	}
+
+	$effect(() => {
+		void flower;
+		void look;
+		void bg;
+		draw();
+	});
+
+	$effect(() => {
+		if (spin && !raf) {
+			last = 0;
+			raf = requestAnimationFrame(loop);
+		}
+	});
+
+	onDestroy(() => {
+		if (raf) cancelAnimationFrame(raf);
 	});
 </script>
 
-<div role="img" aria-label={label}><canvas bind:this={canvas} class="flower-preview" aria-hidden="true"></canvas></div>
+<div class="fp" role="img" aria-label={label}><canvas bind:this={canvas} aria-hidden="true"></canvas></div>
 
 <style>
-	.flower-preview {
+	.fp {
+		display: grid;
+		place-items: center;
+		line-height: 0;
+	}
+	canvas {
 		max-width: 100%;
 		height: auto;
-		border-radius: 10px;
 		display: block;
-		margin: 0 auto;
 	}
 </style>

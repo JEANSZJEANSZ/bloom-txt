@@ -2,6 +2,31 @@ import { TERMINAL_BG } from './palette';
 import { INKS } from './palette';
 import type { Grid } from './types';
 
+/** Stage background: '#rrggbb' plus whether ASCII ink must be darkened for contrast. */
+export type StageBg = { css: string; light: boolean };
+
+export function stageBg(hex?: string | null): StageBg {
+	const h = hex && /^[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : TERMINAL_BG.slice(1);
+	const v = parseInt(h, 16);
+	const lum = (0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255)) / 255;
+	return { css: `#${h}`, light: lum > 0.5 };
+}
+
+const darkInk = new Map<string, string>();
+/** Darker, richer version of a glyph colour for light backgrounds. */
+function inkOn(color: string, light: boolean): string {
+	if (!light || !color.startsWith('#') || color.length !== 7) return color;
+	let v = darkInk.get(color);
+	if (!v) {
+		const n = parseInt(color.slice(1), 16);
+		const f = (c: number) => Math.round(c * 0.5);
+		v = `#${((f((n >> 16) & 255) << 16) | (f((n >> 8) & 255) << 8) | f(n & 255)).toString(16).padStart(6, '0')}`;
+		if (darkInk.size > 4000) darkInk.clear();
+		darkInk.set(color, v);
+	}
+	return v;
+}
+
 const FONT_STACK = '"IBM Plex Mono", "IBMPlexMono", ui-monospace, monospace';
 
 export async function waitForFonts(): Promise<void> {
@@ -56,12 +81,13 @@ export function drawGrid(
 	note: string,
 	metrics: DrawMetrics,
 	flicker = 1,
+	bg: StageBg = stageBg(),
 ): void {
 	const { fontSize, lineHeight, charW, padX, padY, width, height } = metrics;
 	const rows = grid.length;
 	const cols = grid[0]?.length ?? 0;
 
-	ctx.fillStyle = TERMINAL_BG;
+	ctx.fillStyle = bg.css;
 	ctx.fillRect(0, 0, width, height);
 
 	const g = ctx.createRadialGradient(
@@ -73,7 +99,7 @@ export function drawGrid(
 		Math.max(width, height) * 0.7,
 	);
 	g.addColorStop(0, 'rgba(0,0,0,0)');
-	g.addColorStop(1, 'rgba(0,0,0,0.28)');
+	g.addColorStop(1, bg.light ? 'rgba(0,0,0,0.12)' : 'rgba(0,0,0,0.28)');
 	ctx.fillStyle = g;
 	ctx.fillRect(0, 0, width, height);
 
@@ -90,10 +116,11 @@ export function drawGrid(
 		for (let x = 0; x < cols; x++) {
 			const cell = row[x];
 			if (!cell) continue;
-			let b = batches.get(cell.color);
+			const ink = inkOn(cell.color, bg.light);
+			let b = batches.get(ink);
 			if (!b) {
 				b = [];
-				batches.set(cell.color, b);
+				batches.set(ink, b);
 			}
 			b.push(x, y, cell.ch);
 		}
@@ -186,8 +213,8 @@ function glyphMask(a: GlyphAtlas, glyph: string): Uint8Array {
 	return m;
 }
 
-function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number): FrameBuf {
-	const key = `${w}x${h}|${metrics.width}x${metrics.height}`;
+function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number, tone: StageBg): FrameBuf {
+	const key = `${w}x${h}|${metrics.width}x${metrics.height}|${tone.css}`;
 	const hit = frameBufs.get(key);
 	if (hit) return hit;
 	if (frameBufs.size > 3) frameBufs.clear();
@@ -196,7 +223,7 @@ function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number):
 	canvas.height = h;
 	const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 	ctx.setTransform(scale, 0, 0, scale, 0, 0);
-	ctx.fillStyle = TERMINAL_BG;
+	ctx.fillStyle = tone.css;
 	ctx.fillRect(0, 0, metrics.width, metrics.height);
 	const g = ctx.createRadialGradient(
 		metrics.width / 2,
@@ -207,7 +234,7 @@ function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number):
 		Math.max(metrics.width, metrics.height) * 0.7,
 	);
 	g.addColorStop(0, 'rgba(0,0,0,0)');
-	g.addColorStop(1, 'rgba(0,0,0,0.28)');
+	g.addColorStop(1, tone.light ? 'rgba(0,0,0,0.12)' : 'rgba(0,0,0,0.28)');
 	ctx.fillStyle = g;
 	ctx.fillRect(0, 0, metrics.width, metrics.height);
 	ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -232,6 +259,7 @@ export function drawGridFast(
 	metrics: DrawMetrics,
 	flicker = 1,
 	pixelScale = 1,
+	bg: StageBg = stageBg(),
 ): void {
 	const { fontSize, lineHeight, charW, padX, padY, width, height } = metrics;
 	const rows = grid.length;
@@ -243,7 +271,9 @@ export function drawGridFast(
 	const d = direct ? pixelScale : Math.max(1, Math.min(pixelScale, Math.sqrt(2.4e6 / Math.max(1, width * height))));
 	const W = direct ? ctx.canvas.width : Math.max(1, Math.round(width * d));
 	const H = direct ? ctx.canvas.height : Math.max(1, Math.round(height * d));
-	const fb = getFrameBuf(W, H, metrics, d);
+	const fb = getFrameBuf(W, H, metrics, d, bg);
+	const light = bg.light;
+	const fillK = light ? 0.62 : 0.45;
 	const cw = Math.max(1, Math.ceil(charW * d));
 	const chh = Math.max(1, Math.ceil(lineHeight * d));
 	const a = getAtlas(fontSize * d, cw, chh);
@@ -266,9 +296,10 @@ export function drawGridFast(
 			// columns used to double-blend into shifting seams).
 			const xSpan = Math.min(cw, Math.round((padX + (x + 1) * charW) * d) - x0);
 			const rgb = cell.rgb ?? colorInt(cell.color);
-			const r = (rgb >> 16) & 255;
-			const g = (rgb >> 8) & 255;
-			const b = rgb & 255;
+			// On light paper, ink is darkened so pale petals keep their edges.
+			const r = light ? ((rgb >> 16) & 255) * 0.5 : (rgb >> 16) & 255;
+			const g = light ? ((rgb >> 8) & 255) * 0.5 : (rgb >> 8) & 255;
+			const b = light ? (rgb & 255) * 0.5 : rgb & 255;
 			const fill = FILL_KINDS.has(cell.kind);
 			const mask = glyphMask(a, cell.ch);
 			const yMax = Math.min(ySpan, H - y0);
@@ -292,9 +323,9 @@ export function drawGridFast(
 						pb = (p >> 8) & 255;
 					}
 					if (fill) {
-						pr = pr * 0.55 + r * 0.45;
-						pg = pg * 0.55 + g * 0.45;
-						pb = pb * 0.55 + b * 0.45;
+						pr = pr * (1 - fillK) + r * fillK;
+						pg = pg * (1 - fillK) + g * fillK;
+						pb = pb * (1 - fillK) + b * fillK;
 					} else if (!al) continue;
 					if (al) {
 						const t = al / 255;
@@ -313,12 +344,14 @@ export function drawGridFast(
 	if (direct) {
 		ctx.putImageData(fb.img, 0, 0);
 		if (flicker < 1) {
-			ctx.fillStyle = `rgba(11,14,20,${(1 - flicker).toFixed(3)})`;
+			ctx.fillStyle = bg.css;
+			ctx.globalAlpha = 1 - flicker;
 			ctx.fillRect(0, 0, width, height);
+			ctx.globalAlpha = 1;
 		}
 	} else {
 		fb.ctx.putImageData(fb.img, 0, 0);
-		ctx.fillStyle = TERMINAL_BG;
+		ctx.fillStyle = bg.css;
 		ctx.fillRect(0, 0, width, height);
 		ctx.globalAlpha = flicker;
 		ctx.imageSmoothingEnabled = true;

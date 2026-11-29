@@ -1,96 +1,36 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onMount } from 'svelte';
 	import Atmosphere from './Atmosphere.svelte';
-	import { createIntroField, type IntroHandle } from '../lib/fx';
 	import { prefersReducedMotion } from '../lib/motion';
 
 	let { oncompose }: { oncompose?: () => void } = $props();
 
 	const reduced = prefersReducedMotion();
-	const skip =
-		typeof window !== 'undefined' &&
-		(new URLSearchParams(location.search).get('intro') === 'done' ||
-			new URLSearchParams(location.search).has('studio'));
+	const params = typeof window !== 'undefined' ? new URLSearchParams(location.search) : null;
+	const skip = Boolean(params && (params.get('intro') === 'done' || params.has('studio')));
+	const forceStudio = Boolean(params?.has('studio'));
 
-	const forceStudio =
-		typeof window !== 'undefined' && new URLSearchParams(location.search).has('studio');
-
-	let canvas: HTMLCanvasElement | undefined = $state();
 	let heroEl: HTMLElement | undefined = $state();
-	let field: IntroHandle | undefined;
-	let raf = 0;
+	/** One short fade-up of the title, then everything is static text. */
 	let shown = $state(skip || reduced);
-	/** Animated sky + glyph field. Off when the studio is on screen (or ?studio). */
+	/** Animated sky only while the hero is on screen (and never with reduced motion). */
 	let skyLive = $state(!forceStudio && !reduced);
 
-	function stopLoop() {
-		if (raf) cancelAnimationFrame(raf);
-		raf = 0;
-	}
-
-	function frame(now: number) {
-		if (!skyLive) {
-			raf = 0;
-			return;
-		}
-		field?.draw(now);
-		if (field?.ready()) shown = true;
-		raf = requestAnimationFrame(frame);
-	}
-
-	function startField() {
-		if (!canvas || reduced) return;
-		field?.destroy();
-		field = createIntroField(canvas, { reduced, skipToEnd: skip || shown });
-		if (!raf) raf = requestAnimationFrame(frame);
-	}
-
 	onMount(() => {
-		let ro: ResizeObserver | undefined;
-		let io: IntersectionObserver | undefined;
-		let cancelled = false;
-		const begin = () => {
-			if (cancelled) return;
-			if (skyLive) startField();
-			if (canvas) {
-				ro = new ResizeObserver(() => field?.resize());
-				ro.observe(canvas);
-			}
-		};
-		io = new IntersectionObserver(
+		let raf = 0;
+		if (!shown) raf = requestAnimationFrame(() => (shown = true));
+		const io = new IntersectionObserver(
 			(entries) => {
 				const on = entries.some((e) => e.isIntersecting && e.intersectionRatio > 0.08);
-				const next = !forceStudio && !reduced && on;
-				if (next === skyLive) return;
-				skyLive = next;
-				if (next) {
-					shown = shown || skip;
-					void tick().then(() => {
-						if (!cancelled) startField();
-					});
-				} else {
-					stopLoop();
-					field?.destroy();
-					field = undefined;
-				}
+				skyLive = !forceStudio && !reduced && on;
 			},
-			{ threshold: [0, 0.08, 0.2, 0.5] },
+			{ threshold: [0, 0.08, 0.2] },
 		);
 		if (heroEl) io.observe(heroEl);
-		const fonts = document.fonts?.ready;
-		if (fonts) fonts.then(begin, begin);
-		else begin();
 		return () => {
-			cancelled = true;
-			ro?.disconnect();
-			io?.disconnect();
-			stopLoop();
+			cancelAnimationFrame(raf);
+			io.disconnect();
 		};
-	});
-
-	onDestroy(() => {
-		stopLoop();
-		field?.destroy();
 	});
 
 	function compose() {
@@ -101,7 +41,6 @@
 <section class="hero" bind:this={heroEl} aria-label="Bloom.txt">
 	{#if skyLive}
 		<Atmosphere fireflies={true} petals={true} moon={true} />
-		<canvas bind:this={canvas} class="field" aria-hidden="true"></canvas>
 	{:else}
 		<div class="sky-static" aria-hidden="true">
 			<span class="static-moon"></span>
@@ -128,19 +67,11 @@
 		min-height: 100svh;
 		display: grid;
 		place-items: center;
-		overflow: hidden;
+		overflow: clip;
+		contain: paint;
 		color: var(--moon);
 		background: var(--night);
 		isolation: isolate;
-	}
-	.field {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		display: block;
-		z-index: 1;
-		pointer-events: none;
 	}
 	.sky-static {
 		position: absolute;
@@ -159,7 +90,7 @@
 		height: clamp(4.5rem, 10vw, 8.5rem);
 		border-radius: 50%;
 		background: radial-gradient(circle at 35% 35%, #fffaf0, #f0e2c4 46%, #d9c49a 100%);
-		box-shadow: 0 0 36px 10px rgba(255, 236, 200, 0.22);
+		box-shadow: 0 0 40px 12px rgba(255, 236, 200, 0.16);
 	}
 	.copy {
 		position: relative;
@@ -168,10 +99,10 @@
 		padding: 0 1.4rem 2rem;
 		width: min(44rem, calc(100% - 2rem));
 		opacity: 0;
-		transform: translateY(16px);
+		transform: translateY(10px);
 		transition:
-			opacity 1.1s var(--ease-out),
-			transform 1.1s var(--ease-out);
+			opacity 0.9s var(--ease-out),
+			transform 0.9s var(--ease-out);
 	}
 	.copy.in {
 		opacity: 1;
@@ -190,7 +121,7 @@
 		line-height: 0.9;
 		font-weight: 500;
 		color: var(--moon);
-		text-shadow: 0 0 40px rgba(255, 220, 180, 0.25);
+		text-shadow: 0 0 24px rgba(255, 220, 180, 0.16);
 	}
 	.bloom {
 		font-family: var(--serif);

@@ -173,6 +173,7 @@
 						renderStyle={gift.style ?? DEFAULT_STYLE}
 						detail={gift.detail ?? DEFAULT_DETAIL}
 						{ribbon}
+						bg={gift.bg ?? ''}
 						autoGrow={true}
 						note={gift.letter.note}
 						{ongrown}
@@ -212,7 +213,7 @@
 		position: relative;
 		min-height: 100svh;
 		color: var(--moon);
-		overflow-x: hidden;
+		overflow-x: clip;
 		isolation: isolate;
 	}
 	.music-slot {
@@ -370,7 +371,7 @@
 		.bloom.with-letter {
 			width: min(1280px, calc(100% - 2rem));
 			display: grid;
-			grid-template-columns: minmax(820px, 1fr) minmax(20rem, 26rem);
+			grid-template-columns: minmax(min(820px, 100%), 1fr) minmax(20rem, 26rem);
 			align-items: center;
 			gap: 2rem;
 		}

@@ -61,3 +61,32 @@ export const SLOW_YAW_SPEED = 0.18;
 export const GROW_DURATION = 4.2;
 /** How much of the 0–1 growth clock a tap/space skip jumps. */
 export const GROW_SKIP = 0.2;
+
+/**
+ * Grid for the full-bleed studio stage: columns follow the stage width and
+ * the Detail slider; rows follow the stage aspect, so a wide stage costs far
+ * fewer cells than the old tall fixed grid.
+ */
+export function stageGrid(
+	detail: number,
+	width: number,
+	height: number,
+	style: RenderStyle = '3d',
+): { cols: number; rows: number } {
+	const retro = style === 'retro';
+	const w = Math.max(200, width);
+	const h = Math.max(160, height);
+	const clampN = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
+	const maxCols = retro
+		? clampN(w / 8.5, 56, 150)
+		: w < 640
+			? clampN(w / 3.1, 96, 150)
+			: clampN(w / 4.8, 120, 230);
+	const minCols = retro ? 40 : MIN_COLS;
+	const t = clampDetail(detail) / 100;
+	const cols = Math.round(minCols + (maxCols - minCols) * t);
+	// Plex Mono: a cell is ~0.6em wide and 1.05em tall, so rows are ~1.75× taller.
+	const cellW = (w * 0.94) / cols;
+	const rows = Math.max(18, Math.floor((h - 26) / (cellW * 1.75)));
+	return { cols, rows };
+}

@@ -1,7 +1,5 @@
 /** Canvas motion for the landing field, the night sky, and bloom charms. */
 
-export const PETAL_GLYPHS = ['.', ',', "'", '*', '+', 'o', '°', '~', '·', '✶', '✦', '❀', '*', '+'];
-
 export function lerp(a: number, b: number, t: number): number {
 	return a + (b - a) * t;
 }
@@ -42,80 +40,6 @@ export function resizeCanvas(
 	return { w, h, dpr, cssW, cssH };
 }
 
-const COLORS = ['#f7efe6', '#ffd0e0', '#e8c988', '#c9e4ff', '#f6c6a8', '#d7b7ff', '#b8f0c8', '#ffffff'];
-
-export type WordmarkPoint = { x: number; y: number };
-
-/**
- * Sample the "Bloom.txt" wordmark in CSS-pixel space, matching the landing typography:
- * italic Fraunces for "Bloom", IBM Plex Mono for ".txt".
- */
-export function sampleWordmark(
-	cssW: number,
-	cssH: number,
-	cx: number,
-	cy: number,
-	bloomPx: number,
-): WordmarkPoint[] {
-	const canvas = document.createElement('canvas');
-	const dpr = 2;
-	canvas.width = Math.max(2, Math.ceil(cssW * dpr));
-	canvas.height = Math.max(2, Math.ceil(cssH * dpr));
-	const ctx = canvas.getContext('2d', { willReadFrequently: true });
-	if (!ctx) return [];
-	ctx.scale(dpr, dpr);
-	ctx.clearRect(0, 0, cssW, cssH);
-	ctx.fillStyle = '#fff';
-	ctx.textAlign = 'center';
-	ctx.textBaseline = 'middle';
-	ctx.font = `italic 600 ${bloomPx}px Fraunces, "Times New Roman", serif`;
-	const bloom = 'Bloom';
-	const tail = '.txt';
-	const bloomW = ctx.measureText(bloom).width;
-	ctx.font = `400 ${Math.max(18, bloomPx * 0.38)}px "IBM Plex Mono", ui-monospace, monospace`;
-	const tailW = ctx.measureText(tail).width;
-	const gap = bloomPx * 0.04;
-	const total = bloomW + gap + tailW;
-	const left = cx - total / 2;
-	ctx.font = `italic 600 ${bloomPx}px Fraunces, "Times New Roman", serif`;
-	ctx.fillText(bloom, left + bloomW / 2, cy);
-	ctx.font = `400 ${Math.max(18, bloomPx * 0.38)}px "IBM Plex Mono", ui-monospace, monospace`;
-	ctx.fillText(tail, left + bloomW + gap + tailW / 2, cy + bloomPx * 0.06);
-	const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-	const points: WordmarkPoint[] = [];
-	const step = Math.max(3, Math.round(dpr * (cssW < 640 ? 5 : 4)));
-	for (let y = 0; y < height; y += step) {
-		for (let x = 0; x < width; x += step) {
-			if (data[(y * width + x) * 4 + 3] > 80) {
-				points.push({ x: x / dpr, y: y / dpr });
-			}
-		}
-	}
-	return points;
-}
-
-export function bloomFontSize(cssW: number): number {
-	return clamp(cssW * 0.16, 56, 152);
-}
-
-type Glyph = {
-	x: number;
-	y: number;
-	sx: number;
-	sy: number;
-	tx: number;
-	ty: number;
-	vx: number;
-	vy: number;
-	ch: string;
-	color: string;
-	size: number;
-	rot: number;
-	spin: number;
-	phase: number;
-	role: 'field' | 'mark';
-};
-
 function rand(a: number, b: number): number {
 	return a + Math.random() * (b - a);
 }
@@ -124,224 +48,105 @@ function pick<T>(xs: T[]): T {
 	return xs[Math.floor(Math.random() * xs.length)]!;
 }
 
-export type IntroHandle = {
-	draw: (now: number) => void;
-	resize: () => void;
-	skipToEnd: () => void;
-	ready: () => boolean;
-	destroy: () => void;
-};
-
-export function createIntroField(
-	canvas: HTMLCanvasElement,
-	opts: { reduced?: boolean; skipToEnd?: boolean },
-): IntroHandle {
-	let dim = resizeCanvas(canvas, 2);
-	let glyphs: Glyph[] = [];
-	let start = performance.now();
-	let assembled = Boolean(opts.skipToEnd);
-	let ready = assembled;
-	const reduced = Boolean(opts.reduced);
-
-	function layout() {
-		dim = resizeCanvas(canvas, 2);
-		const { cssW, cssH } = dim;
-		const size = bloomFontSize(cssW);
-		const cx = cssW / 2;
-		const cy = cssH * 0.42;
-		const marks = sampleWordmark(cssW, cssH, cx, cy, size);
-		const mobile = cssW < 700;
-		const fieldN = mobile ? 90 : 160;
-		const useMarks = marks.length ? marks : [{ x: cx, y: cy }];
-		const next: Glyph[] = [];
-		for (const p of useMarks) {
-			next.push({
-				x: assembled ? p.x : rand(0, cssW),
-				y: assembled ? p.y : rand(0, cssH),
-				sx: rand(0, cssW),
-				sy: rand(0, cssH),
-				tx: p.x,
-				ty: p.y,
-				vx: rand(-8, 8),
-				vy: rand(-6, 6),
-				ch: pick(PETAL_GLYPHS),
-				color: pick(COLORS),
-				size: rand(size * 0.055, size * 0.1),
-				rot: rand(0, Math.PI * 2),
-				spin: rand(-0.4, 0.4),
-				phase: rand(0, Math.PI * 2),
-				role: 'mark',
-			});
-		}
-		for (let i = 0; i < fieldN; i++) {
-			next.push({
-				x: rand(0, cssW),
-				y: rand(0, cssH),
-				sx: 0,
-				sy: 0,
-				tx: 0,
-				ty: 0,
-				vx: rand(-12, 12),
-				vy: rand(-18, -4),
-				ch: pick(PETAL_GLYPHS),
-				color: pick(COLORS),
-				size: rand(8, 18),
-				rot: rand(0, Math.PI * 2),
-				spin: rand(-0.7, 0.7),
-				phase: rand(0, Math.PI * 2),
-				role: 'field',
-			});
-		}
-		glyphs = next;
-	}
-
-	layout();
-
-	function skipToEnd() {
-		assembled = true;
-		ready = true;
-		start = performance.now() - 4000;
-		for (const g of glyphs) {
-			if (g.role === 'mark') {
-				g.x = g.tx;
-				g.y = g.ty;
-			}
-		}
-	}
-
-	if (opts.skipToEnd || reduced) skipToEnd();
-
-	function draw(now: number) {
-		const { w, h, dpr, cssW, cssH } = dim;
-		const ctx = canvas.getContext('2d');
-		if (!ctx) return;
-		const t = (now - start) / 1000;
-		const gather = reduced || assembled ? 1 : easeInOut(clamp((t - 0.55) / 2.05, 0, 1));
-		if (gather > 0.97) ready = true;
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.clearRect(0, 0, cssW, cssH);
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'middle';
-		for (const g of glyphs) {
-			if (g.role === 'mark') {
-				const breathe = assembled || gather >= 1 ? Math.sin(now / 900 + g.phase) * 1.2 : 0;
-				g.x = lerp(g.sx, g.tx, gather) + breathe * 0.2;
-				g.y = lerp(g.sy, g.ty, gather) + Math.sin(now / 1100 + g.phase) * (gather > 0.95 ? 0.8 : 0);
-				g.rot += g.spin * 0.008;
-				// Once the crisp HTML wordmark fades in, leave only a soft glyph halo.
-				const fade = gather >= 1 ? 0.18 : 0.35 + gather * 0.65;
-				ctx.save();
-				ctx.translate(g.x, g.y);
-				ctx.rotate(g.rot * (1 - gather * 0.85));
-				ctx.globalAlpha = fade;
-				ctx.fillStyle = g.color;
-				ctx.shadowColor = g.color;
-				ctx.shadowBlur = 8 * gather;
-				ctx.font = `${g.size}px "IBM Plex Mono", ui-monospace, monospace`;
-				ctx.fillText(g.ch, 0, 0);
-				ctx.restore();
-			} else {
-				g.x += (g.vx * (1 / 60)) % 1;
-				g.y += g.vy / 60;
-				g.x += Math.sin(now / 1400 + g.phase) * 0.08;
-				g.rot += g.spin * 0.01;
-				if (g.y < -20) {
-					g.y = cssH + 20;
-					g.x = rand(0, cssW);
-				}
-				if (g.x < -20) g.x = cssW + 20;
-				if (g.x > cssW + 20) g.x = -20;
-				ctx.save();
-				ctx.translate(g.x, g.y);
-				ctx.rotate(g.rot);
-				ctx.globalAlpha = 0.18 + 0.22 * (0.5 + 0.5 * Math.sin(now / 800 + g.phase));
-				ctx.fillStyle = g.color;
-				ctx.font = `${g.size}px "IBM Plex Mono", ui-monospace, monospace`;
-				ctx.fillText(g.ch, 0, 0);
-				ctx.restore();
-			}
-		}
-		void w;
-		void h;
-	}
-
-	return {
-		draw,
-		resize: layout,
-		skipToEnd,
-		ready: () => ready,
-		destroy() {
-			glyphs = [];
-		},
-	};
-}
-
 export type SkyHandle = {
+	/** Draw one frame. Cheap: one blit of the static star layer plus a few sprites. */
 	draw: (now: number, parallax: { x: number; y: number }) => void;
 	resize: () => void;
 	destroy: () => void;
 };
 
-type Star = { x: number; y: number; r: number; a: number; tw: number; z: number };
-type Fly = { x: number; y: number; vx: number; vy: number; phase: number; size: number; hue: string };
-type Petal = { x: number; y: number; vx: number; vy: number; ch: string; size: number; rot: number; spin: number; color: string; z: number };
+type Twinkle = { x: number; y: number; r: number; a: number; tw: number; ph: number };
+type Fly = { x: number; y: number; vx: number; vy: number; phase: number };
+type Petal = { x: number; y: number; vx: number; vy: number; ch: string; size: number; color: string; z: number; ph: number };
 
+/** Backing-store cap for ambient canvases: soft dots do not need retina pixels. */
+export const SKY_MAX_DPR = 1.25;
+
+/**
+ * Calm night sky on one canvas. Most stars are painted once into an offscreen
+ * layer; per frame we blit that layer and draw a handful of twinkles, a few
+ * pre-rendered firefly glows and a few drifting petal glyphs. No shadowBlur,
+ * no filters, no per-frame gradients.
+ */
 export function createSky(
 	canvas: HTMLCanvasElement,
 	opts: { reduced?: boolean; fireflies?: boolean; petals?: boolean },
 ): SkyHandle {
-	let dim = resizeCanvas(canvas, 1.75);
-	let stars: Star[] = [];
+	let dim = resizeCanvas(canvas, SKY_MAX_DPR);
+	const reduced = Boolean(opts.reduced);
+	let layer: HTMLCanvasElement | null = null;
+	let glow: HTMLCanvasElement | null = null;
+	let twinkles: Twinkle[] = [];
 	let flies: Fly[] = [];
 	let petals: Petal[] = [];
-	const reduced = Boolean(opts.reduced);
+	let last = 0;
+
+	function makeGlow(color: string): HTMLCanvasElement {
+		const c = document.createElement('canvas');
+		c.width = c.height = 24;
+		const g = c.getContext('2d')!;
+		const grad = g.createRadialGradient(12, 12, 0, 12, 12, 12);
+		grad.addColorStop(0, color);
+		grad.addColorStop(0.25, 'rgba(255, 233, 168, 0.55)');
+		grad.addColorStop(1, 'rgba(255, 233, 168, 0)');
+		g.fillStyle = grad;
+		g.fillRect(0, 0, 24, 24);
+		return c;
+	}
 
 	function layout() {
-		dim = resizeCanvas(canvas, 1.75);
-		const { cssW, cssH } = dim;
+		dim = resizeCanvas(canvas, SKY_MAX_DPR);
+		const { cssW, cssH, dpr } = dim;
 		const mobile = cssW < 700;
-		const starN = reduced ? (mobile ? 40 : 70) : mobile ? 90 : 160;
-		stars = Array.from({ length: starN }, () => ({
-			x: rand(0, cssW),
-			y: rand(0, cssH),
-			r: rand(0.4, 1.6),
-			a: rand(0.25, 0.95),
-			tw: rand(0.4, 2.2),
-			z: rand(0.2, 1),
-		}));
+		// Static stars, baked once per size.
+		layer = document.createElement('canvas');
+		layer.width = Math.max(1, Math.round(cssW * dpr));
+		layer.height = Math.max(1, Math.round(cssH * dpr));
+		const lc = layer.getContext('2d');
+		if (lc) {
+			lc.setTransform(dpr, 0, 0, dpr, 0, 0);
+			const n = mobile ? 45 : 80;
+			for (let i = 0; i < n; i++) {
+				lc.fillStyle = `rgba(247, 239, 230, ${rand(0.18, 0.7).toFixed(2)})`;
+				lc.beginPath();
+				lc.arc(rand(0, cssW), rand(0, cssH * 0.92), rand(0.35, 1.2), 0, Math.PI * 2);
+				lc.fill();
+			}
+		}
+		twinkles = reduced
+			? []
+			: Array.from({ length: mobile ? 6 : 10 }, () => ({
+					x: rand(0, cssW),
+					y: rand(0, cssH * 0.7),
+					r: rand(0.8, 1.5),
+					a: rand(0.5, 0.9),
+					tw: rand(0.6, 1.4),
+					ph: rand(0, Math.PI * 2),
+				}));
 		flies = [];
 		petals = [];
 		if (opts.fireflies && !reduced) {
-			const n = mobile ? 14 : 26;
-			for (let i = 0; i < n; i++) {
-				flies.push({
-					x: rand(0, cssW),
-					y: rand(cssH * 0.15, cssH * 0.9),
-					vx: rand(-12, 12),
-					vy: rand(-8, 8),
-					phase: rand(0, Math.PI * 2),
-					size: rand(1.2, 2.4),
-					hue: Math.random() < 0.7 ? '#ffe9a8' : '#ffd0e6',
-				});
-			}
+			glow = glow ?? makeGlow('rgba(255, 245, 210, 1)');
+			const n = mobile ? 4 : 7;
+			for (let i = 0; i < n; i++)
+				flies.push({ x: rand(0, cssW), y: rand(cssH * 0.35, cssH * 0.92), vx: rand(-6, 6), vy: rand(-4, 4), phase: rand(0, Math.PI * 2) });
 		}
 		if (opts.petals && !reduced) {
-			const n = mobile ? 10 : 18;
-			for (let i = 0; i < n; i++) {
+			const n = mobile ? 4 : 7;
+			for (let i = 0; i < n; i++)
 				petals.push({
 					x: rand(0, cssW),
 					y: rand(0, cssH),
-					vx: rand(-8, 8),
-					vy: rand(6, 18),
-					ch: pick(['*', '+', '❀', '✿', "'", '·', 'o']),
-					size: rand(10, 18),
-					rot: rand(0, Math.PI * 2),
-					spin: rand(-0.6, 0.6),
-					color: pick(['#ffd0e0', '#f7efe6', '#e8c988', '#e6b3ff', '#ffc6b8']),
+					vx: rand(-5, 5),
+					vy: rand(5, 11),
+					ch: pick(['*', '+', '❀', '·', "'"]),
+					size: rand(11, 16),
+					color: pick(['#ffd0e0', '#f7efe6', '#e8c988', '#e6b3ff']),
 					z: rand(0.4, 1),
+					ph: rand(0, Math.PI * 2),
 				});
-			}
 		}
+		last = 0;
 	}
 
 	layout();
@@ -350,63 +155,58 @@ export function createSky(
 		const { dpr, cssW, cssH } = dim;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.clearRect(0, 0, cssW, cssH);
+		const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 30;
+		last = now;
 		const px = parallax.x;
 		const py = parallax.y;
-		for (const s of stars) {
-			const tw = reduced ? s.a : s.a * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now / 700 * s.tw + s.x)));
-			ctx.beginPath();
-			ctx.fillStyle = `rgba(247, 239, 230, ${tw})`;
-			ctx.arc(s.x + px * 10 * s.z, s.y + py * 8 * s.z, s.r, 0, Math.PI * 2);
-			ctx.fill();
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		if (layer) ctx.drawImage(layer, Math.round(px * 6 * dpr), Math.round(py * 4 * dpr));
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.fillStyle = '#f7efe6';
+		for (const s of twinkles) {
+			ctx.globalAlpha = s.a * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin((now / 1000) * s.tw + s.ph)));
+			ctx.fillRect(s.x - s.r, s.y - s.r, s.r * 2, s.r * 2);
 		}
-		if (!reduced) {
+		if (glow) {
 			for (const f of flies) {
-				f.x += f.vx / 60 + Math.sin(now / 900 + f.phase) * 0.15;
-				f.y += f.vy / 60 + Math.cos(now / 1100 + f.phase) * 0.12;
-				if (f.x < -10) f.x = cssW + 10;
-				if (f.x > cssW + 10) f.x = -10;
-				if (f.y < -10) f.y = cssH + 10;
-				if (f.y > cssH + 10) f.y = -10;
-				const pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(now / 400 + f.phase));
-				ctx.save();
-				ctx.globalAlpha = pulse;
-				ctx.fillStyle = f.hue;
-				ctx.shadowColor = f.hue;
-				ctx.shadowBlur = 16;
-				ctx.beginPath();
-				ctx.arc(f.x + px * 18, f.y + py * 14, f.size, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.restore();
+				f.x += f.vx * dt;
+				f.y += f.vy * dt + Math.cos(now / 1400 + f.phase) * 4 * dt;
+				if (f.x < -12) f.x = cssW + 12;
+				if (f.x > cssW + 12) f.x = -12;
+				if (f.y < cssH * 0.25) f.vy = Math.abs(f.vy);
+				if (f.y > cssH) f.vy = -Math.abs(f.vy);
+				ctx.globalAlpha = 0.25 + 0.6 * (0.5 + 0.5 * Math.sin(now / 900 + f.phase));
+				ctx.drawImage(glow, f.x + px * 12 - 12, f.y + py * 9 - 12);
 			}
+		}
+		if (petals.length) {
+			ctx.textAlign = 'center';
+			ctx.textBaseline = 'middle';
+			let font = '';
 			for (const p of petals) {
-				p.x += p.vx / 60 + Math.sin(now / 1200 + p.rot) * 0.2;
-				p.y += p.vy / 60;
-				p.rot += p.spin * 0.012;
+				p.x += (p.vx + Math.sin(now / 1600 + p.ph) * 6) * dt;
+				p.y += p.vy * dt;
 				if (p.y > cssH + 20) {
 					p.y = -20;
 					p.x = rand(0, cssW);
 				}
-				ctx.save();
-				ctx.translate(p.x + px * 24 * p.z, p.y + py * 16 * p.z);
-				ctx.rotate(p.rot);
-				ctx.globalAlpha = 0.28 + 0.25 * p.z;
+				const f = `${p.size | 0}px "IBM Plex Mono", ui-monospace, monospace`;
+				if (f !== font) ctx.font = font = f;
+				ctx.globalAlpha = 0.2 + 0.2 * p.z;
 				ctx.fillStyle = p.color;
-				ctx.font = `${p.size}px "IBM Plex Mono", ui-monospace, monospace`;
-				ctx.textAlign = 'center';
-				ctx.textBaseline = 'middle';
-				ctx.fillText(p.ch, 0, 0);
-				ctx.restore();
+				ctx.fillText(p.ch, p.x + px * 16 * p.z, p.y + py * 10 * p.z);
 			}
 		}
+		ctx.globalAlpha = 1;
 	}
 
 	return {
 		draw,
 		resize: layout,
 		destroy() {
-			stars = [];
+			layer = null;
+			twinkles = [];
 			flies = [];
 			petals = [];
 		},
@@ -499,8 +299,6 @@ export function createCharms(canvas: HTMLCanvasElement, opts: { reduced?: boolea
 			ctx.translate(x, y);
 			ctx.globalAlpha = Math.sin(t * Math.PI) * 0.9;
 			ctx.fillStyle = c.color;
-			ctx.shadowColor = c.color;
-			ctx.shadowBlur = 12;
 			ctx.font = `${c.size}px "IBM Plex Mono", ui-monospace, monospace`;
 			ctx.fillText(c.ch, 0, 0);
 			ctx.restore();

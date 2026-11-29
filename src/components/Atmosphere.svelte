@@ -44,28 +44,46 @@
 		raf = 0;
 	}
 
+	// Ambient drift does not need 60fps: ~30fps halves the cost and reads the same.
+	const FRAME_MS = 1000 / 30;
+	let lastDraw = 0;
+
 	function frame(now: number) {
-		if (!visible) {
+		if (!visible || document.hidden) {
 			raf = 0;
 			return;
 		}
-		px += (tx - px) * 0.06;
-		py += (ty - py) * 0.06;
-		sky?.draw(now, { x: px, y: py });
 		raf = requestAnimationFrame(frame);
+		if (now - lastDraw < FRAME_MS - 2) return;
+		lastDraw = now;
+		px += (tx - px) * 0.12;
+		py += (ty - py) * 0.12;
+		sky?.draw(now, { x: px, y: py });
 	}
 
 	onMount(() => {
 		if (!canvas) return;
 		sky = createSky(canvas, { reduced, fireflies, petals });
-		const ro = new ResizeObserver(() => sky?.resize());
+		const ro = new ResizeObserver(() => {
+			sky?.resize();
+			// Reduced motion: one still frame, no loop.
+			if (reduced) sky?.draw(performance.now(), { x: 0, y: 0 });
+		});
 		ro.observe(canvas);
 		const io = new IntersectionObserver((entries) => {
 			visible = entries.some((e) => e.isIntersecting && e.intersectionRatio > 0);
+			if (reduced) return;
 			if (visible && !document.hidden) startLoop();
 			else stopLoop();
 		});
 		if (host) io.observe(host);
+		if (reduced) {
+			sky.draw(performance.now(), { x: 0, y: 0 });
+			return () => {
+				ro.disconnect();
+				io.disconnect();
+			};
+		}
 		const onVis = () => {
 			if (document.hidden) stopLoop();
 			else if (visible) startLoop();
@@ -90,7 +108,6 @@
 	<canvas bind:this={canvas}></canvas>
 	{#if moon}
 		<div class="moon-lift">
-			<div class="rays"></div>
 			<div class="glow"></div>
 			<div class="moon"></div>
 		</div>
@@ -107,6 +124,8 @@
 		position: absolute;
 		inset: 0;
 		overflow: hidden;
+		/* Paint containment keeps decor from ever widening the page. */
+		contain: paint;
 		pointer-events: none;
 		background:
 			radial-gradient(120% 80% at 50% 115%, rgba(40, 24, 60, 0.55), transparent 55%),
@@ -133,11 +152,11 @@
 		position: absolute;
 		left: 50%;
 		top: 28%;
-		width: 42%;
-		height: 42%;
+		width: 70%;
+		height: 70%;
 		transform: translate(-50%, -50%);
 		border-radius: 50%;
-		background: radial-gradient(circle, rgba(255, 236, 200, 0.5) 0%, rgba(255, 236, 200, 0.12) 45%, transparent 70%);
+		background: radial-gradient(circle, rgba(255, 236, 200, 0.28) 0%, rgba(255, 236, 200, 0.08) 35%, transparent 65%);
 	}
 	.moon {
 		position: absolute;
@@ -148,19 +167,6 @@
 		transform: translate(-50%, -50%);
 		border-radius: 50%;
 		background: radial-gradient(circle at 35% 35%, #fffaf0, #f0e2c4 46%, #d9c49a 100%);
-		box-shadow: 0 0 28px 8px rgba(255, 236, 200, 0.28);
-	}
-	.rays {
-		position: absolute;
-		inset: -35%;
-		background: repeating-conic-gradient(
-			from 12deg at 50% 38%,
-			rgba(255, 236, 200, 0.1) 0 0.4deg,
-			transparent 0.4deg 16deg
-		);
-		-webkit-mask-image: radial-gradient(circle at 50% 38%, #000 0 8%, transparent 55%);
-		mask-image: radial-gradient(circle at 50% 38%, #000 0 8%, transparent 55%);
-		opacity: calc(0.85 * var(--intensity, 1));
 	}
 	.haze {
 		position: absolute;

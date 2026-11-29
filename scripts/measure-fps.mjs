@@ -12,6 +12,25 @@ const base = server.resolvedUrls.local[0].replace(/\/$/, '');
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
+// Optional busy scenario: 16 stems incl. 3 hand-drawn, light paper backdrop, a selection.
+if (process.argv[4] === 'busy') {
+	await page.addInitScript(() => {
+		const petal = (w) => {
+			const out = [];
+			for (let i = 0; i <= 40; i++) {
+				const t = (i / 40) * Math.PI * 2;
+				out.push(Math.round(31.5 + w * Math.sin(t) * Math.sin(t / 2)), Math.round(31.5 - 28 * (0.5 - 0.5 * Math.cos(t))));
+			}
+			return [out];
+		};
+		const ids = ['rose', 'daisy', 'tulip', 'sunflower', 'lavender', 'poppy', 'violet', 'lily', 'peony', 'cornflower', 'mum', 'forgetmenot', 'rose'];
+		const colors = ['red', 'white', 'magenta', 'yellow', 'purple', 'orange', 'purple', 'pink', 'pink', 'blue', 'orange', 'blue', 'pink'];
+		const flowers = ids.map((id, i) => ({ id, color: colors[i], ...(i % 4 === 0 ? { t: { x: 0.1, s: 1.2 } } : {}) }));
+		for (const [sym, w, p] of [[5, 9, 'ff5b2e'], [8, 5, 'b46bff'], [0, 14, '4da3ff']])
+			flowers.push({ id: 'daisy', color: 'pink', custom: { sym, petal: p, center: 'ffc53d', strokes: petal(w) } });
+		localStorage.setItem('bloom-txt:draft', JSON.stringify({ flowers, critters: [{ id: 'bee' }, { id: 'butterfly' }], bg: 'f1e9dc', style: '3d', detail: 100 }));
+	});
+}
 
 await page.goto(`${base}/?studio&intro=done&pose=0.6&perf=1#/`, { waitUntil: 'networkidle' });
 await page.locator('#studio canvas').first().waitFor({ timeout: 20_000 });

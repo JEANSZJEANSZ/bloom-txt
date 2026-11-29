@@ -9,6 +9,7 @@ import { shadeHex, STEM, TERMINAL_BG } from './palette';
 import { buildParticles, buildScene, type BouquetScene, type Particle, type ScenePoint } from './scene';
 import { DEFAULT_RIBBON, ribbonOf, type RibbonId } from './ribbon';
 import type { CritterPlacement, Grid, Letter, Placement } from './types';
+import { flowerKey } from './render';
 import { COLS, ROWS } from './types';
 import { emptyGrid } from './stems';
 
@@ -53,10 +54,19 @@ export type RenderOptions = {
 	animateCritters?: boolean;
 	/** Tied bow colour. Default is the classic pink. */
 	ribbon?: RibbonId;
+	/** Selected flower index (accent tint). */
+	selected?: number;
+	/** Reuse the last camera (no re-fit while dragging). */
+	holdCamera?: boolean;
+	/** Accepted for API parity with the 3D renderer; sprites pop in. */
+	bloomIn?: { index: number; t: number }[];
 };
 
 export type RenderResult = {
 	grid: Grid;
+	heads: { cx: number; cy: number; depth: number }[];
+	/** Hand-offset world units per grid column (sprites move 2.2× the hand offset). */
+	cellWorld: number;
 	tips: { x: number; y: number; z: number }[];
 	plan: BloomPlan[];
 	totalTicks: number;
@@ -133,7 +143,7 @@ export function fitCamera(
 
 function sceneFor(flowers: Placement[], fill: number, ribbon: RibbonId = DEFAULT_RIBBON): BouquetScene {
 	const bow = ribbonOf(ribbon);
-	const key = `${fill}|${bow}|${flowers.map((f) => `${f.id}:${f.color}`).join(',')}`;
+	const key = `${fill}|${bow}|${flowers.map(flowerKey).join(',')}`;
 	let scene = sceneCache.get(key);
 	if (!scene) {
 		scene = buildScene(flowers, fill, bow);
@@ -502,12 +512,32 @@ function drawCritters(
 	}
 }
 
+const heldRetroCams = new Map<string, ReturnType<typeof fitCamera>>();
+let lastRetroHeads: { cx: number; cy: number; depth: number }[] = [];
+
+/** Nearest flower head to grid cell (col, row) in the last retro frame, or -1. */
+export function pickFlowerRetro(col: number, row: number, maxDist = 6): number {
+	let best = -1;
+	let bd = maxDist;
+	let bz = -Infinity;
+	lastRetroHeads.forEach((h, i) => {
+		const d = Math.hypot((h.cx - col) * 0.5, h.cy - row);
+		if (d < bd - 0.5 || (d < bd + 0.5 && h.depth > bz)) {
+			bd = Math.min(bd, d);
+			bz = h.depth;
+			best = i;
+		}
+	});
+	return best;
+}
+
 export function renderBouquet(opts: RenderOptions): RenderResult {
 	const cols = opts.cols ?? COLS;
 	const rows = opts.rows ?? ROWS;
 	const flowers = opts.flowers;
 	const fill = opts.fill ?? (opts.focus ? 0 : cols < 80 ? 44 : 68);
 	const scene = sceneFor(flowers, fill, ribbonOf(opts.ribbon));
+	const selected = opts.selected ?? -1;
 	const plan = planBloom(flowers);
 	const total = totalTicksFor(flowers);
 	const growth = opts.complete ? 1 : opts.growth;
@@ -524,13 +554,18 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const camPoints = opts.focus
 		? scene.points.filter((p) => p.kind === 'flower' || (p.kind === 'stem' && p.stemId >= 0 && p.along >= 0.82))
 		: scene.points;
-	const cam = fitCamera(
-		camPoints.length ? camPoints : scene.points,
-		cols,
-		rows,
-		opts.focus ? 0 : critters.length ? 0.16 : 0,
-		!!opts.focus,
-	);
+	const camKey = `${cols}x${rows}|${opts.focus ? 'f' : ''}`;
+	const held = opts.holdCamera ? heldRetroCams.get(camKey) : undefined;
+	const cam =
+		held ??
+		fitCamera(
+			camPoints.length ? camPoints : scene.points,
+			cols,
+			rows,
+			opts.focus ? 0 : critters.length ? 0.16 : 0,
+			!!opts.focus,
+		);
+	if (!opts.holdCamera) heldRetroCams.set(camKey, cam);
 	// Original sprites were authored so one glyph ≈ one cell at ~85 columns.
 	// At finer grids, stamp each glyph as a block so the art stays solid.
 	const fat = Math.max(1, Math.round(cam.scale * 0.05 * (CAM_FOCAL / cam.camZ)));
@@ -604,7 +639,8 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			const b = project(v.rx + v.rdx * 0.08, v.ry + v.rdy * 0.08, v.rz + v.rdz * 0.08, cam);
 			if (a && b) ch = stemGlyph(b.cx - a.cx, b.cy - a.cy);
 		}
-		const color = shadeHex(v.p.color, light);
+		const isSel = selected >= 0 && v.p.flowerIndex === selected && v.p.kind === 'flower';
+		const color = isSel ? (v.p.ch === '@' || v.p.ch === '#' ? '#d7ff3d' : shadeHex(v.p.color, Math.min(1.2, light * 1.25))) : shadeHex(v.p.color, light);
 		const kind = v.p.kind === 'petal' ? 'sparkle' : v.p.kind;
 		const useFat = kind === 'flower' || kind === 'leaf' ? fat : 1;
 		plot(grid, depths, cols, rows, pr.cx, pr.cy, pr.depth, ch, color, kind, useFat);
@@ -675,8 +711,17 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		}
 	}
 
+	const heads = scene.tips.map((t) => {
+		const r = rotateY(t.x, t.y + 0.12, t.z, yaw);
+		const pr = project(r.x, r.y, r.z, cam);
+		return pr ? { cx: pr.cx, cy: pr.cy, depth: pr.depth } : { cx: -999, cy: -999, depth: -9 };
+	});
+	lastRetroHeads = heads;
+
 	return {
 		grid,
+		heads,
+		cellWorld: 1 / Math.max(1e-3, cam.scale * (CAM_FOCAL / cam.camZ) * 2.2),
 		tips: scene.tips.map((t) => ({ x: t.x, y: t.y, z: t.z })),
 		plan,
 		totalTicks: total,

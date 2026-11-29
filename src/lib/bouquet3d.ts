@@ -5,6 +5,7 @@
  */
 import { resolveFlowerColors } from './flowerColors';
 import { flowerMesh, SLOT_COUNT, type FlowerMesh } from './flora3d';
+import { customColors, customMesh } from './customFlower';
 import { mulberry32, seedFromFlowers } from './rng';
 import { DEFAULT_RIBBON, RIBBON, type RibbonId } from './ribbon';
 import type { ColorId, FlowerId, Placement } from './types';
@@ -392,6 +393,14 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			y: domeC.y + d.y * Rv + (rng() - 0.5) * 0.03,
 			z: domeC.z + d.z * Rh,
 		};
+		// Hand placement from the studio (applied after the RNG draws, so other
+		// flowers keep their layout).
+		const hand = f.t;
+		if (hand) {
+			base.x += hand.x ?? 0;
+			base.y = Math.max(0.35, base.y + (hand.y ?? 0));
+			base.z += hand.z ?? 0;
+		}
 		// Outward ellipsoid normal, flattened a little toward the horizon.
 		// A lone flower turns its face toward the viewer (tall ones stay more upright).
 		const soloUp = SOLO_UP[f.id] ?? 0.8;
@@ -415,19 +424,19 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		azz /= al;
 		const Y = { x: ax, y: ay, z: azz };
 		const { a: X0, b: Z0 } = frameFor(Y);
-		const spin = rng() * TAU;
+		const spin = rng() * TAU + (hand?.r ?? 0);
 		const cs = Math.cos(spin);
 		const sn = Math.sin(spin);
 		const X = { x: X0.x * cs + Z0.x * sn, y: X0.y * cs + Z0.y * sn, z: X0.z * cs + Z0.z * sn };
 		const Z = { x: Z0.x * cs - X0.x * sn, y: Z0.y * cs - X0.y * sn, z: Z0.z * cs - X0.z * sn };
 		const m = new Float32Array([X.x, X.y, X.z, Y.x, Y.y, Y.z, Z.x, Z.y, Z.z]);
-		const mesh = flowerMesh(f.id, sp);
-		const colors = resolveFlowerColors(f.id, f.color);
+		const mesh = f.custom ? customMesh(f.custom, sp) : flowerMesh(f.id, sp);
+		const colors = f.custom ? customColors(f.custom) : resolveFlowerColors(f.id, f.color);
 		// Slight per-bloom value shift so repeated colours read as separate flowers.
 		const vshift = 0.86 + rng() * 0.2;
 		const palette = new Int32Array(SLOT_COUNT);
 		for (let s = 0; s < SLOT_COUNT; s++) palette[s] = scaleRgb(hexToInt(colors[s]), s <= 2 || s === 8 ? vshift : 1);
-		const size = SIZE[f.id] * (0.94 + rng() * 0.12);
+		const size = SIZE[f.id] * (0.94 + rng() * 0.12) * (hand?.s ?? 1);
 		insts.push({ id: f.id, color: f.color, mesh, base, m, size, stem: i, palette });
 
 		// Stem: cut end → bunched through the tie → fans out to the head.

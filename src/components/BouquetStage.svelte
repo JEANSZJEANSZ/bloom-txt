@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { drawGrid, drawGridFast, measureGrid, waitForFonts, type DrawMetrics } from '../lib/draw';
+	import { drawGrid, drawGridFast, measureGrid, stageBg, waitForFonts, type DrawMetrics } from '../lib/draw';
 	import { AUTO_YAW_SPEED, GROW_DURATION, GROW_SKIP, gridForDetail, prefersReducedMotion, SLOW_YAW_SPEED } from '../lib/motion';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
 	import { DEFAULT_RIBBON, type RibbonId } from '../lib/ribbon';
@@ -34,6 +34,7 @@
 		locked = false,
 		ribbon = DEFAULT_RIBBON,
 		skin = 'terminal',
+		bg = '',
 	}: {
 		flowers: Placement[];
 		critters?: import('../lib/types').CritterPlacement[];
@@ -57,7 +58,10 @@
 		ribbon?: RibbonId;
 		/** Terminal chrome in the studio; a frameless glow on the gift page. */
 		skin?: 'terminal' | 'ether';
+		/** Stage colour, hex without '#'. Empty = classic night. */
+		bg?: string;
 	} = $props();
+	const tone = $derived(stageBg(bg));
 
 	const look = $derived(styleOf(renderStyle));
 
@@ -153,7 +157,16 @@
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 	}
 
+	/** Rendering pauses while the stage is scrolled out of view. */
+	let onScreen = true;
+	let drewOnce = false;
+
 	function frame(ts: number) {
+		if (!onScreen && drewOnce) {
+			raf = 0;
+			lastTs = 0;
+			return;
+		}
 		raf = requestAnimationFrame(frame);
 		const t0 = performance.now();
 		if (!canvas) return;
@@ -204,9 +217,10 @@
 			ribbon,
 		});
 		lastGrid = rendered.grid;
+		drewOnce = true;
 		const dpr = Math.min(2, window.devicePixelRatio || 1);
-		if (look === 'retro') drawGrid(ctx, rendered.grid, note, metrics, flicker);
-		else drawGridFast(ctx, rendered.grid, note, metrics, flicker, dpr);
+		if (look === 'retro') drawGrid(ctx, rendered.grid, note, metrics, flicker, tone);
+		else drawGridFast(ctx, rendered.grid, note, metrics, flicker, dpr, tone);
 		const sink = typeof window !== 'undefined' ? (window as unknown as { __bloomStagePerf?: { times: number[]; stamps: number[] } }).__bloomStagePerf : undefined;
 		if (sink) {
 			sink.times.push(performance.now() - t0);
@@ -263,8 +277,14 @@
 	}
 
 	let ro: ResizeObserver | undefined;
+	let io: IntersectionObserver | undefined;
 
 	onMount(() => {
+		io = new IntersectionObserver((entries) => {
+			onScreen = entries.some((e) => e.isIntersecting);
+			if (onScreen && !raf) raf = requestAnimationFrame(frame);
+		});
+		if (host) io.observe(host);
 		waitForFonts().then(() => sizeCanvas());
 		sizeCanvas();
 		raf = requestAnimationFrame(frame);
@@ -278,12 +298,13 @@
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf);
 		ro?.disconnect();
+		io?.disconnect();
 	});
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<figure class="panel" class:ether={skin === 'ether'}>
+<figure class="panel" class:ether={skin === 'ether'} class:light={tone.light} style:--panel-bg={tone.css}>
 	{#if skin !== 'ether'}
 	<div class="chrome">
 		<span class="dots" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span>
@@ -323,8 +344,9 @@
 
 <style>
 	.panel {
+		--panel-bg: #0b0e14;
 		margin: 0;
-		background: #0b0e14;
+		background: var(--panel-bg);
 		border-radius: 18px;
 		overflow: hidden;
 		box-shadow:
@@ -373,7 +395,7 @@
 		padding: 8px 4px 6px;
 		background:
 			radial-gradient(120% 80% at 50% 30%, rgba(40, 70, 50, 0.12), transparent 55%),
-			#0b0e14;
+			var(--panel-bg);
 		cursor: grab;
 		touch-action: none;
 		user-select: none;
@@ -406,7 +428,7 @@
 		text-align: center;
 		color: #8a93a3;
 		font-size: 0.78rem;
-		background: #0b0e14;
+		background: var(--panel-bg);
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -470,7 +492,7 @@
 		box-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.6);
 	}
 .panel.ether {
-		background: #0b0e14;
+		background: var(--panel-bg);
 		border: 1px solid #1a1f2a;
 		border-radius: 18px;
 		box-shadow:
@@ -480,14 +502,22 @@
 		overflow: hidden;
 	}
 	.panel.ether .body {
-		background: #0b0e14;
+		background: var(--panel-bg);
 		padding: 8px 4px 6px;
 		position: relative;
 		z-index: 1;
 	}
 	.panel.ether figcaption {
-		background: #0b0e14;
+		background: var(--panel-bg);
 		color: rgba(246, 239, 228, 0.7);
+	}
+	.panel.light figcaption {
+		color: rgba(20, 17, 15, 0.72);
+	}
+	.panel.ether.light .spin {
+		background: rgba(20, 17, 15, 0.06);
+		border-color: rgba(20, 17, 15, 0.3);
+		color: #14110f;
 	}
 	.panel.ether .spin {
 		border-color: rgba(246, 239, 228, 0.22);

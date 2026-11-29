@@ -1,36 +1,79 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { DEFAULT_CRITTERS, DEFAULT_FLOWERS, EMPTY_LETTER } from '../lib/defaults';
-	import { FLOWERS } from '../lib/flowers';
-	import { PETAL } from '../lib/palette';
+	import { FLOWER_BY_ID } from '../lib/flowers';
+	import { COLOR_ORDER, PETAL } from '../lib/palette';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { giftHash, giftUrl } from '../lib/share';
 	import { surpriseBouquet, surpriseCritters } from '../lib/surprise';
 	import { clampDetail, DEFAULT_DETAIL, DEFAULT_STYLE, isRenderStyle, styleOf } from '../lib/look';
 	import { DEFAULT_MUSIC, encodeMusic, musicOf, type Music } from '../lib/music';
 	import { DEFAULT_RIBBON, ribbonOf, type RibbonId } from '../lib/ribbon';
-	import { LIMITS, type ColorId, type CritterId, type CritterPlacement, type FlowerId, type Gift, type Letter, type Placement, type RenderStyle } from '../lib/types';
+	import { bgOf, DEFAULT_BG, hexHsl, hslHex } from '../lib/backdrop';
+	import { stageBg } from '../lib/draw';
+	import {
+		customKey,
+		decodeCustom,
+		encodeCustom,
+		MAX_CUSTOM_FLOWERS,
+		nearestColorId,
+		CUSTOM_BASE,
+		type CustomFlower,
+	} from '../lib/customFlower';
+	import { createHistory } from '../lib/history';
+	import { isMuted, onMuteChange, setMuted, sfx } from '../lib/sfx';
+	import {
+		LIMITS,
+		type CritterId,
+		type CritterPlacement,
+		type FlowerTransform,
+		type Gift,
+		type Letter,
+		type Placement,
+		type RenderStyle,
+	} from '../lib/types';
 	import { normalizeCritters } from '../lib/critters';
-	import FlowerPicker from './FlowerPicker.svelte';
 	import CritterPicker from './CritterPicker.svelte';
 	import LetterEditor from './LetterEditor.svelte';
-	import BouquetStage, { type StageHandle } from './BouquetStage.svelte';
-	import StageControls from './StageControls.svelte';
 	import RibbonPicker from './RibbonPicker.svelte';
 	import MusicPicker from './MusicPicker.svelte';
 	import LandingHero from './LandingHero.svelte';
+	import StudioStage, { type MovePhase, type StudioHandle } from './StudioStage.svelte';
+	import SeedTray from './SeedTray.svelte';
+	import BgPicker from './BgPicker.svelte';
+	import Sketchbook from './Sketchbook.svelte';
+	import FlowerPreview from './FlowerPreview.svelte';
 
 	const DRAFT_KEY = 'bloom-txt:draft';
 
-	function loadDraft(): {
-		flowers: Placement[];
-		letter: Letter;
-		critters: CritterPlacement[];
-		style: RenderStyle;
-		detail: number;
-		ribbon: RibbonId;
-		music: Music;
-	} {
+	/* --------------------------------------------------------------- draft */
+
+	function cleanCustom(c: unknown): CustomFlower | null {
+		try {
+			return c ? decodeCustom(encodeCustom(c as CustomFlower)) : null;
+		} catch {
+			return null;
+		}
+	}
+
+	function cleanFlowers(raw: unknown[]): Placement[] {
+		const out: Placement[] = [];
+		for (const r of raw) {
+			const f = r as Placement;
+			if (!f || typeof f !== 'object' || !FLOWER_BY_ID[f.id] || !PETAL[f.color]) continue;
+			const p: Placement = { id: f.id, color: f.color };
+			if (f.custom) {
+				const c = cleanCustom(f.custom);
+				if (!c) continue;
+				p.custom = c;
+			}
+			if (f.t && typeof f.t === 'object') p.t = cleanT(f.t);
+			out.push(p);
+		}
+		return out.slice(0, LIMITS.flowers);
+	}
+
+	function loadDraft() {
 		const fallback = {
 			flowers: [...DEFAULT_FLOWERS],
 			letter: { ...EMPTY_LETTER },
@@ -39,28 +82,24 @@
 			detail: DEFAULT_DETAIL,
 			ribbon: DEFAULT_RIBBON,
 			music: DEFAULT_MUSIC,
+			bg: DEFAULT_BG,
+			sketches: [] as CustomFlower[],
 		};
 		try {
 			const raw = localStorage.getItem(DRAFT_KEY);
 			if (!raw) return fallback;
-			const d = JSON.parse(raw) as {
-				flowers?: Placement[];
-				letter?: Letter;
-				critters?: unknown;
-				style?: unknown;
-				detail?: unknown;
-				ribbon?: unknown;
-				music?: unknown;
-			};
+			const d = JSON.parse(raw);
 			if (!Array.isArray(d.flowers)) throw new Error('bad draft');
 			return {
-				flowers: d.flowers.slice(0, LIMITS.flowers),
+				flowers: cleanFlowers(d.flowers),
 				letter: { ...EMPTY_LETTER, ...d.letter },
 				critters: normalizeCritters(d.critters, LIMITS.critters),
 				style: isRenderStyle(d.style) ? d.style : DEFAULT_STYLE,
 				detail: clampDetail(d.detail, DEFAULT_DETAIL),
 				ribbon: ribbonOf(d.ribbon),
 				music: musicOf(d.music),
+				bg: bgOf(d.bg),
+				sketches: (Array.isArray(d.sketches) ? d.sketches : []).map(cleanCustom).filter(Boolean).slice(0, 6) as CustomFlower[],
 			};
 		} catch {
 			return fallback;
@@ -75,9 +114,18 @@
 	let detail: number = $state(draft.detail);
 	let ribbon: RibbonId = $state(draft.ribbon);
 	let music: Music = $state(draft.music);
+	let bg: string = $state(draft.bg);
+	let sketches: CustomFlower[] = $state(draft.sketches);
 
-	let playing = $state(false);
+	let selected = $state(-1);
+	let chapter = $state<1 | 2 | 3 | 4>(1);
 	let status = $state('');
+	let muted = $state(isMuted());
+	let rotating = $state(true);
+	let drawing = $state<null | { edit?: number }>(null);
+	let cheats = $state(false);
+	let sheetOpen = $state(false);
+	let mobile = $state(false);
 
 	const gift = $derived<Gift>({
 		v: 1,
@@ -88,394 +136,1701 @@
 		...(clampDetail(detail) !== DEFAULT_DETAIL ? { detail: clampDetail(detail) } : {}),
 		...(ribbonOf(ribbon) !== DEFAULT_RIBBON ? { ribbon: ribbonOf(ribbon) } : {}),
 		...(encodeMusic(music) ? { music } : {}),
+		...(bgOf(bg) !== DEFAULT_BG ? { bg: bgOf(bg) } : {}),
 	});
-	const hint = $derived(
-		playing
-			? 'Growing from the stems — drag to spin, tap or press space to skip ahead'
-			: flowers.length
-				? 'Drag to spin the bouquet, or drag a flower onto it to add another. Replay the bloom anytime.'
-				: 'Drag a flower onto the bouquet to begin, or tap Surprise me.',
-	);
-
-	let stage = $state<StageHandle | undefined>(undefined);
+	const linkLength = $derived(flowers.length ? giftUrl(gift).length : 0);
+	const tone = $derived(stageBg(bgOf(bg)));
+	const vaseFull = $derived(flowers.length >= LIMITS.flowers);
+	const customKeys = $derived(new Set(flowers.filter((f) => f.custom).map((f) => customKey(f.custom!))));
+	const sel = $derived(selected >= 0 ? flowers[selected] : undefined);
 
 	$effect(() => {
-		const snapshot = JSON.stringify({ flowers, letter, critters, style, detail: clampDetail(detail), ribbon: ribbonOf(ribbon), music });
+		const snapshot = JSON.stringify({
+			flowers,
+			letter,
+			critters,
+			style,
+			detail: clampDetail(detail),
+			ribbon: ribbonOf(ribbon),
+			music,
+			bg: bgOf(bg),
+			sketches,
+		});
 		try {
 			localStorage.setItem(DRAFT_KEY, snapshot);
 		} catch {
-			/* private mode, ignore */
+			/* private mode */
 		}
 	});
 
-	function replay() {
-		playing = true;
-		stage?.replay();
+	$effect(() => {
+		if (selected >= flowers.length) selected = -1;
+	});
+
+	/* ------------------------------------------------------------- history */
+
+	type Snap = {
+		flowers: Placement[];
+		critters: CritterPlacement[];
+		ribbon: RibbonId;
+		bg: string;
+		style: RenderStyle;
+		detail: number;
+	};
+	const history = createHistory<Snap>(100);
+	let histTick = $state(0);
+	const canUndo = $derived(histTick >= 0 && history.canUndo());
+	const canRedo = $derived(histTick >= 0 && history.canRedo());
+
+	function snap(): Snap {
+		return $state.snapshot({ flowers, critters, ribbon, bg, style, detail }) as Snap;
+	}
+	function restore(s: Snap) {
+		applying = true;
+		flowers = s.flowers;
+		critters = s.critters;
+		ribbon = s.ribbon;
+		bg = s.bg;
+		style = s.style;
+		detail = s.detail;
 	}
 
-	function advance() {
-		if (!playing && (stage?.isGrown() ?? true)) {
-			replay();
+	/*
+	 * Every change (stage drags, keys, pickers, bound controls) is recorded
+	 * by watching the snapshot: a burst of edits within 350ms becomes one
+	 * undo step that returns to the state before the burst.
+	 */
+	let stable: Snap | null = null;
+	let pendingFrom: Snap | null = null;
+	let applying = false;
+	let histTimer = 0;
+	function flushHistory() {
+		clearTimeout(histTimer);
+		if (pendingFrom) {
+			history.push(pendingFrom);
+			pendingFrom = null;
+			histTick++;
+		}
+	}
+	$effect(() => {
+		const s = snap();
+		if (!stable || applying) {
+			applying = false;
+			stable = s;
 			return;
 		}
-		stage?.advance();
-		if (stage?.isGrown()) playing = false;
-	}
-
-	function ongrown() {
-		playing = false;
-	}
-
-	function onkey(e: KeyboardEvent) {
-		const t = e.target as HTMLElement | null;
-		if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-		if (e.key === ' ' || e.key === 'Spacebar') {
-			e.preventDefault();
-			advance();
+		if (!pendingFrom) {
+			pendingFrom = stable;
+			histTick++;
 		}
+		stable = s;
+		clearTimeout(histTimer);
+		histTimer = window.setTimeout(flushHistory, 350);
+	});
+
+	/** Apply an edit (history is recorded by the snapshot watcher). */
+	function commit(edit: () => void) {
+		edit();
+	}
+	function undo() {
+		flushHistory();
+		const s = history.undo(snap());
+		if (!s) return;
+		restore(s);
+		histTick++;
+		sfx('tick', 0.7);
+		flash('Undone');
+	}
+	function redo() {
+		flushHistory();
+		const s = history.redo(snap());
+		if (!s) return;
+		restore(s);
+		histTick++;
+		sfx('tick', 1.2);
+		flash('Redone');
 	}
 
-	function add(id: FlowerId, color: ColorId) {
-		if (flowers.length >= LIMITS.flowers) return;
-		flowers = [...flowers, { id, color }];
-		status = '';
+	/* -------------------------------------------------------------- status */
+
+	let statusTimer = 0;
+	function flash(msg: string, ms = 2400) {
+		status = msg;
+		clearTimeout(statusTimer);
+		statusTimer = window.setTimeout(() => (status = ''), ms);
 	}
 
-	type Drag = { id: FlowerId; color: ColorId; x: number; y: number };
-	let drag: Drag | null = $state(null);
-	let overStage = $state(false);
-	let dropEl: HTMLElement | undefined = $state();
-	const vaseFull = $derived(flowers.length >= LIMITS.flowers);
+	/* ---------------------------------------------------------------- edit */
 
-	function hitStage(x: number, y: number): boolean {
-		if (!dropEl) return false;
-		const r = dropEl.getBoundingClientRect();
-		return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+	function clampN(v: number, lo: number, hi: number) {
+		return Math.max(lo, Math.min(hi, v));
+	}
+	function cleanT(t: FlowerTransform): FlowerTransform | undefined {
+		const out: FlowerTransform = {};
+		const x = clampN(Number(t.x) || 0, -0.8, 0.8);
+		const y = clampN(Number(t.y) || 0, -0.8, 0.8);
+		const z = clampN(Number(t.z) || 0, -0.8, 0.8);
+		const s = clampN(Number(t.s) || 1, 0.5, 1.8);
+		let r = Number(t.r) || 0;
+		r = Math.atan2(Math.sin(r), Math.cos(r));
+		if (Math.abs(x) > 0.004) out.x = x;
+		if (Math.abs(y) > 0.004) out.y = y;
+		if (Math.abs(z) > 0.004) out.z = z;
+		if (Math.abs(s - 1) > 0.004) out.s = s;
+		if (Math.abs(r) > 0.01) out.r = r;
+		return Object.keys(out).length ? out : undefined;
+	}
+	function setT(i: number, t: FlowerTransform) {
+		flowers = flowers.map((f, j) => {
+			if (j !== i) return f;
+			const next = { ...f };
+			const c = cleanT(t);
+			if (c) next.t = c;
+			else delete next.t;
+			return next;
+		});
 	}
 
-	function onDragMove(e: PointerEvent) {
-		if (!drag) return;
-		e.preventDefault();
-		drag = { ...drag, x: e.clientX, y: e.clientY };
-		overStage = hitStage(e.clientX, e.clientY);
+	let stage = $state<StudioHandle | undefined>(undefined);
+
+	function canAddCustom(c?: CustomFlower) {
+		if (!c) return true;
+		return customKeys.has(customKey(c)) || customKeys.size < MAX_CUSTOM_FLOWERS;
 	}
 
-	function endDrag(e?: PointerEvent) {
-		window.removeEventListener('pointermove', onDragMove, true);
-		window.removeEventListener('pointerup', onDragUp, true);
-		window.removeEventListener('pointercancel', onDragUp, true);
-		const d = drag;
-		const over = e ? hitStage(e.clientX, e.clientY) : overStage;
-		drag = null;
-		overStage = false;
-		if (d && over && !vaseFull) add(d.id, d.color);
+	function add(p: Placement, at?: { x: number; y: number }) {
+		if (vaseFull) {
+			sfx('thud');
+			flash('The vase is full — 16 stems max.');
+			return false;
+		}
+		if (!canAddCustom(p.custom)) {
+			sfx('thud');
+			flash(`Up to ${MAX_CUSTOM_FLOWERS} hand-drawn flowers per bouquet.`);
+			return false;
+		}
+		commit(() => {
+			flowers = [...flowers, $state.snapshot(p) as Placement];
+		});
+		const i = flowers.length - 1;
+		selected = i;
+		stage?.bloom(i);
+		sfx('pop', 0.9 + Math.random() * 0.3);
+		burstSoon(i, at);
+		return true;
 	}
 
-	function onDragUp(e: PointerEvent) {
-		endDrag(e);
+	function remove(i: number) {
+		if (i < 0 || i >= flowers.length) return;
+		const p = stage?.headPoint(i);
+		commit(() => {
+			flowers = flowers.filter((_, j) => j !== i);
+		});
+		selected = -1;
+		sfx('thud');
+		if (p) burst(p.x, p.y, '#14110f', 10);
 	}
 
-	function ondragstart(id: FlowerId, color: ColorId, ev: PointerEvent) {
-		if (vaseFull) return;
-		drag = { id, color, x: ev.clientX, y: ev.clientY };
-		overStage = hitStage(ev.clientX, ev.clientY);
-		window.addEventListener('pointermove', onDragMove, { capture: true, passive: false });
-		window.addEventListener('pointerup', onDragUp, { capture: true });
-		window.addEventListener('pointercancel', onDragUp, { capture: true });
+	function duplicate(i: number) {
+		const f = flowers[i];
+		if (!f) return;
+		const t = { ...(f.t ?? {}) };
+		t.x = clampN((t.x ?? 0) + 0.14, -0.8, 0.8);
+		t.y = clampN((t.y ?? 0) - 0.05, -0.8, 0.8);
+		add({ ...f, t: cleanT(t) });
 	}
 
-	onDestroy(() => endDrag());
+	function recolor(i: number, dir = 1) {
+		const f = flowers[i];
+		if (!f) return;
+		commit(() => {
+			if (f.custom) {
+				const h = hexHsl(f.custom.petal);
+				const petal = hslHex((h.h + 30 * dir + 360) % 360, Math.max(0.5, h.s), clampN(h.l, 0.4, 0.75));
+				const custom = { ...f.custom, petal };
+				flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(petal) } : x));
+			} else {
+				const k = COLOR_ORDER.indexOf(f.color);
+				const color = COLOR_ORDER[(k + dir + COLOR_ORDER.length) % COLOR_ORDER.length];
+				flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
+			}
+		});
+		sfx('pluck', 1 + dir * 0.1);
+	}
 
-	const dragName = $derived(drag ? (FLOWERS.find((f) => f.id === drag!.id)?.name ?? 'flower') : 'flower');
-	function remove(index: number) {
-		flowers = flowers.filter((_, i) => i !== index);
+	function setColor(i: number, color: (typeof COLOR_ORDER)[number]) {
+		const f = flowers[i];
+		if (!f || f.custom) return;
+		commit(() => {
+			flowers = flowers.map((x, j) => (j === i ? { ...x, color } : x));
+		});
+		sfx('pluck');
 	}
-	function move(from: number, to: number) {
-		if (to < 0 || to >= flowers.length) return;
-		const next = [...flowers];
-		const [item] = next.splice(from, 1);
-		next.splice(to, 0, item);
-		flowers = next;
+
+	function nudge(i: number, dx: number, dy: number, ds = 1, dr = 0) {
+		const f = flowers[i];
+		if (!f) return;
+		const t = f.t ?? {};
+		commit(() =>
+			setT(i, {
+				...t,
+				x: (t.x ?? 0) + dx,
+				y: (t.y ?? 0) + dy,
+				s: (t.s ?? 1) * ds,
+				r: (t.r ?? 0) + dr,
+			}),
+		);
+		sfx('tick');
 	}
+
+	function resetPlacement(i: number) {
+		if (!flowers[i]?.t) return;
+		commit(() => setT(i, {}));
+		sfx('tick', 0.9);
+	}
+
+	function select(i: number) {
+		if (i === selected) return;
+		selected = i;
+		if (i >= 0) sfx('pluck', 1.15);
+	}
+
+	function onmove(i: number, t: FlowerTransform, phase: MovePhase) {
+		if (phase === 'start') return;
+		if (phase === 'move') setT(i, t);
+		if (phase === 'end') sfx('tick', 0.9);
+	}
+
+	function onscale(i: number, factor: number, phase: MovePhase) {
+		if (phase !== 'move') return;
+		const t = flowers[i]?.t ?? {};
+		setT(i, { ...t, s: (t.s ?? 1) * factor });
+	}
+
+	function surprise() {
+		commit(() => {
+			flowers = surpriseBouquet();
+			critters = surpriseCritters();
+		});
+		selected = -1;
+		stage?.replay();
+		sfx('whoosh');
+		flash('A wild little bunch, just for now.');
+	}
+	function clear() {
+		if (!flowers.length) return;
+		commit(() => {
+			flowers = [];
+		});
+		selected = -1;
+		sfx('thud');
+		flash('Cleared — ⌘Z brings it back.');
+	}
+	function replay() {
+		stage?.replay();
+		sfx('chime', 0.9);
+	}
+
 	function addCritter(id: CritterId) {
 		if (critters.length >= LIMITS.critters) return;
 		critters = [...critters, { id }];
-		status = '';
+		sfx('pop', 1.4);
 	}
 	function removeCritter(index: number) {
 		critters = critters.filter((_, i) => i !== index);
 	}
-	function surprise() {
-		flowers = surpriseBouquet();
-		critters = surpriseCritters();
-		status = 'A wild little bunch, just for now.';
-	}
-	function clear() {
-		flowers = [];
-		status = '';
-	}
 
-	async function copyLink() {
-		if (!flowers.length) {
-			status = 'Add at least one flower before sending the bouquet.';
+	/* ------------------------------------------------------------- sketches */
+
+	function onSketch(c: CustomFlower) {
+		const edit = drawing?.edit;
+		drawing = null;
+		if (!sketches.some((s) => customKey(s) === customKey(c))) sketches = [c, ...sketches].slice(0, 6);
+		if (edit !== undefined && flowers[edit]?.custom) {
+			commit(() => {
+				flowers = flowers.map((f, j) => (j === edit ? { ...f, custom: c, color: nearestColorId(c.petal) } : f));
+			});
+			stage?.bloom(edit);
+			burstSoon(edit);
 			return;
 		}
+		add({ id: CUSTOM_BASE, color: nearestColorId(c.petal), custom: c });
+	}
+
+	/* -------------------------------------------------------------- bursts */
+
+	type Burst = { id: number; x: number; y: number; color: string; n: number };
+	let bursts = $state<Burst[]>([]);
+	let burstId = 0;
+	const GLYPHS = ['*', '+', '✿', '·', '@', '%', ':', '❀', '°'];
+	function burst(x: number, y: number, color: string, n = 16) {
+		const id = ++burstId;
+		const host = studioEl?.getBoundingClientRect();
+		if (!host) return;
+		bursts = [...bursts, { id, x: x - host.left, y: y - host.top, color, n }];
+		setTimeout(() => (bursts = bursts.filter((b) => b.id !== id)), 1000);
+	}
+	function burstSoon(i: number, at?: { x: number; y: number }) {
+		const f = flowers[i];
+		const color = f?.custom ? `#${f.custom.petal}` : f ? PETAL[f.color].mid : '#ff5b2e';
+		if (at) burst(at.x, at.y, color);
+		requestAnimationFrame(() =>
+			requestAnimationFrame(() => {
+				const p = stage?.headPoint(i);
+				if (p) burst(p.x, p.y, color, 22);
+			}),
+		);
+	}
+
+	/* --------------------------------------------------------- seed drag */
+
+	type Ghost = { p: Placement; x: number; y: number; tx: number; ty: number; vx: number; vy: number; home: DOMRect; mode: 'drag' | 'home' | 'fly'; over: boolean };
+	let ghost = $state<Ghost | null>(null);
+	let ghostEl: HTMLDivElement | undefined = $state();
+	let ghostRaf = 0;
+	const samples: { x: number; y: number; t: number }[] = [];
+
+	function overStage(x: number, y: number) {
+		const r = stage?.rect();
+		if (!r) return false;
+		if (mobile && sheetEl) {
+			const s = sheetEl.getBoundingClientRect();
+			if (y >= s.top) return false;
+		} else if (trayEl) {
+			const t = trayEl.getBoundingClientRect();
+			if (y >= t.top + 24 && x >= t.left && x <= t.right) return false;
+		}
+		return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+	}
+
+	function ongrab(p: Placement, e: PointerEvent, from: DOMRect) {
+		if (vaseFull) return;
+		const cx = from.left + from.width / 2;
+		const cy = from.top + from.height / 2;
+		ghost = { p, x: cx, y: cy, tx: e.clientX, ty: e.clientY, vx: 0, vy: 0, home: from, mode: 'drag', over: false };
+		samples.length = 0;
+		samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+		sfx('pluck', 1.3);
+		window.addEventListener('pointermove', gMove, { capture: true, passive: false });
+		window.addEventListener('pointerup', gUp, { capture: true });
+		window.addEventListener('pointercancel', gUp, { capture: true });
+		if (!ghostRaf) ghostRaf = requestAnimationFrame(ghostLoop);
+	}
+	function gMove(e: PointerEvent) {
+		if (!ghost || ghost.mode !== 'drag') return;
+		e.preventDefault();
+		ghost.tx = e.clientX;
+		ghost.ty = e.clientY;
+		const over = overStage(e.clientX, e.clientY);
+		if (over !== ghost.over) ghost.over = over;
+		samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+		while (samples.length > 8) samples.shift();
+	}
+	function gUp(e: PointerEvent) {
+		window.removeEventListener('pointermove', gMove, true);
+		window.removeEventListener('pointerup', gUp, true);
+		window.removeEventListener('pointercancel', gUp, true);
+		const g = ghost;
+		if (!g) return;
+		const now = performance.now();
+		const old = samples.find((s) => now - s.t < 120) ?? samples[0];
+		const dt = Math.max(16, now - (old?.t ?? now));
+		const vy = old ? (e.clientY - old.y) / dt : 0;
+		const vx = old ? (e.clientX - old.x) / dt : 0;
+		const fling = vy < -0.7 && Math.abs(vy) > Math.abs(vx) * 0.8;
+		if (overStage(e.clientX, e.clientY)) {
+			if (add(g.p, { x: e.clientX, y: e.clientY })) {
+				ghost = null;
+				return;
+			}
+		} else if (fling) {
+			const r = stage?.rect();
+			if (r) {
+				g.mode = 'fly';
+				g.tx = r.left + r.width / 2;
+				g.ty = r.top + r.height * 0.4;
+				sfx('whoosh');
+				setTimeout(() => {
+					if (ghost?.mode === 'fly') {
+						const at = { x: ghost.x, y: ghost.y };
+						ghost = null;
+						add(g.p, at);
+					}
+				}, 260);
+				return;
+			}
+		}
+		g.mode = 'home';
+		g.tx = g.home.left + g.home.width / 2;
+		g.ty = g.home.top + g.home.height / 2;
+		setTimeout(() => {
+			if (ghost?.mode === 'home') ghost = null;
+		}, 380);
+	}
+	function ghostLoop() {
+		ghostRaf = 0;
+		const g = ghost;
+		if (!g) return;
+		ghostRaf = requestAnimationFrame(ghostLoop);
+		const k = g.mode === 'fly' ? 0.16 : g.mode === 'home' ? 0.2 : 0.3;
+		const damp = 0.62;
+		g.vx = (g.vx + (g.tx - g.x) * k) * damp;
+		g.vy = (g.vy + (g.ty - g.y) * k) * damp;
+		g.x += g.vx;
+		g.y += g.vy;
+		if (ghostEl) {
+			const tilt = clampN(g.vx * 1.2, -24, 24);
+			const sc = g.mode === 'fly' ? 0.6 : g.mode === 'home' ? 0.7 : g.over ? 1.12 : 1;
+			ghostEl.style.transform = `translate3d(${g.x.toFixed(1)}px, ${g.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${tilt.toFixed(1)}deg) scale(${sc})`;
+			ghostEl.dataset.over = g.over ? '1' : '0';
+		}
+	}
+
+	function onpick(p: Placement, from: DOMRect) {
+		add(p, { x: from.left + from.width / 2, y: from.top });
+	}
+
+	/* ------------------------------------------------------------ export */
+
+	async function copyLink() {
+		if (!flowers.length) return flash('Add at least one flower first.');
 		const url = giftUrl(gift);
 		try {
 			await navigator.clipboard.writeText(url);
-			status = 'Gift link copied — send it like a letter.';
+			sfx('chime');
+			flash('Gift link copied — send it like a letter.', 3200);
 		} catch {
 			status = url;
 		}
 	}
-
 	function previewGift() {
-		if (!flowers.length) {
-			status = 'Add at least one flower before sending the bouquet.';
-			return;
-		}
-		location.hash = giftHash(gift).replace(/^#/, '#');
+		if (!flowers.length) return flash('Add at least one flower first.');
+		location.hash = giftHash(gift);
 	}
-
-	function currentGrid() {
-		return stage?.getGrid();
-	}
-
 	async function copyText() {
-		const grid = currentGrid();
+		const grid = stage?.getGrid();
 		if (!grid) return;
 		const ok = await copyPlainText(grid, letter.note);
-		status = ok ? 'Copied as plain text.' : 'Could not copy — try selecting the bouquet instead.';
+		flash(ok ? 'Copied as plain text.' : 'Could not copy.');
 	}
-
 	async function savePng() {
-		const grid = currentGrid();
+		const grid = stage?.getGrid();
 		if (!grid) return;
 		await downloadPng(grid, letter.note, 'bloom.txt.png', { plain: styleOf(style) === 'retro' });
-		status = 'Saved a PNG of the bouquet.';
+		flash('Saved a PNG of the bouquet.');
 	}
 
+	/* --------------------------------------------------------------- keys */
+
+	function typing(t: EventTarget | null) {
+		const el = t as HTMLElement | null;
+		return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+	}
+
+	function inStudio() {
+		const r = studioEl?.getBoundingClientRect();
+		return !!r && r.top < window.innerHeight * 0.6 && r.bottom > window.innerHeight * 0.4;
+	}
+
+	function onkey(e: KeyboardEvent) {
+		if (drawing || typing(e.target)) return;
+		if (cheats) {
+			if (e.key === 'Escape' || e.key === '?') {
+				e.preventDefault();
+				cheats = false;
+			}
+			return;
+		}
+		if (!inStudio()) return;
+		const mod = e.metaKey || e.ctrlKey;
+		const k = e.key;
+		const i = selected;
+		const step = e.shiftKey ? 0.12 : 0.03;
+		if (mod && k.toLowerCase() === 'z') {
+			e.preventDefault();
+			if (e.shiftKey) redo();
+			else undo();
+			return;
+		}
+		if (mod && k.toLowerCase() === 'y') {
+			e.preventDefault();
+			redo();
+			return;
+		}
+		if (mod || e.altKey) return;
+		const act = (fn: () => void) => {
+			e.preventDefault();
+			fn();
+		};
+		switch (k) {
+			case '?':
+				return act(() => (cheats = true));
+			case ' ':
+				return act(replay);
+			case 'Escape':
+				return act(() => select(-1));
+			case 'p':
+			case 'P':
+				return act(() => (drawing = {}));
+			case 's':
+			case 'S':
+				return act(surprise);
+			case 'm':
+			case 'M':
+				return act(() => setMuted(!muted));
+			case 'r':
+			case 'R':
+				return act(() => (rotating = stage?.toggleRotate() ?? rotating));
+			case ',':
+			case '<':
+				return act(() => flowers.length && select(i <= 0 ? flowers.length - 1 : i - 1));
+			case '.':
+			case '>':
+				return act(() => flowers.length && select(i < 0 || i >= flowers.length - 1 ? 0 : i + 1));
+		}
+		if (i < 0) {
+			if (k.startsWith('Arrow') && flowers.length) act(() => select(0));
+			return;
+		}
+		switch (k) {
+			case 'ArrowLeft':
+				return act(() => nudge(i, -step, 0));
+			case 'ArrowRight':
+				return act(() => nudge(i, step, 0));
+			case 'ArrowUp':
+				return act(() => nudge(i, 0, step));
+			case 'ArrowDown':
+				return act(() => nudge(i, 0, -step));
+			case '[':
+				return act(() => nudge(i, 0, 0, 1, -Math.PI / 12));
+			case ']':
+				return act(() => nudge(i, 0, 0, 1, Math.PI / 12));
+			case '+':
+			case '=':
+				return act(() => nudge(i, 0, 0, 1.1));
+			case '-':
+			case '_':
+				return act(() => nudge(i, 0, 0, 1 / 1.1));
+			case 'c':
+				return act(() => recolor(i, 1));
+			case 'C':
+				return act(() => recolor(i, -1));
+			case 'd':
+			case 'D':
+				return act(() => duplicate(i));
+			case '0':
+				return act(() => resetPlacement(i));
+			case 'Delete':
+			case 'Backspace':
+				return act(() => remove(i));
+		}
+	}
+
+	/* ------------------------------------------------------------- layout */
+
 	let studioEl: HTMLElement | undefined = $state();
+	let trayEl: HTMLDivElement | undefined = $state();
+	let sheetEl: HTMLElement | undefined = $state();
+	let inspectorEl: HTMLDivElement | undefined = $state();
 
 	function goStudio() {
-		const smooth =
-			typeof window !== 'undefined' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		studioEl?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
 	}
 
+	let unMute: (() => void) | undefined;
 	onMount(() => {
 		const q = new URLSearchParams(location.search);
-		if (q.has('studio')) {
-			studioEl?.scrollIntoView({ behavior: 'auto', block: 'start' });
+		if (q.has('studio')) studioEl?.scrollIntoView({ behavior: 'auto', block: 'start' });
+		const mq = window.matchMedia('(max-width: 760px)');
+		mobile = mq.matches;
+		const onMq = () => (mobile = mq.matches);
+		mq.addEventListener('change', onMq);
+		unMute = onMuteChange((m) => (muted = m));
+		return () => mq.removeEventListener('change', onMq);
+	});
+	onDestroy(() => {
+		unMute?.();
+		if (ghostRaf) cancelAnimationFrame(ghostRaf);
+		if (typeof window !== 'undefined') {
+			window.removeEventListener('pointermove', gMove, true);
+			window.removeEventListener('pointerup', gUp, true);
+			window.removeEventListener('pointercancel', gUp, true);
 		}
 	});
 
+	async function openChapter(n: 1 | 2 | 3 | 4) {
+		chapter = n;
+		if (mobile) {
+			sheetOpen = true;
+			await tick();
+		}
+		sfx('tick', 1 + n * 0.05);
+	}
+
+	const CHAPTERS = [
+		{ n: 1, label: 'Bouquet' },
+		{ n: 2, label: 'Letter' },
+		{ n: 3, label: 'Music' },
+		{ n: 4, label: 'Send' },
+	] as const;
+
+	const KEYS: [string, string][] = [
+		['drag', 'empty space spins · a flower moves it'],
+		['wheel / pinch', 'resize the selected flower'],
+		['← → ↑ ↓', 'nudge (shift = bigger)'],
+		['[  ]', 'twist the head'],
+		['+  −', 'bigger / smaller'],
+		['c / C', 'next / previous colour'],
+		['d', 'duplicate'],
+		['0', 'reset placement'],
+		['del', 'remove'],
+		[',  .', 'select previous / next'],
+		['esc', 'deselect'],
+		['⌘Z  ⇧⌘Z', 'undo / redo'],
+		['space', 'replay the bloom'],
+		['p', 'draw a flower'],
+		['s', 'surprise bouquet'],
+		['r', 'pause / resume spin'],
+		['m', 'sound on / off'],
+		['?', 'this sheet'],
+	];
+
+	function flowerName(f: Placement) {
+		return f.custom ? 'Hand-drawn' : FLOWER_BY_ID[f.id].name;
+	}
+	function flowerHex(f: Placement) {
+		return f.custom ? `#${f.custom.petal}` : PETAL[f.color].mid;
+	}
 </script>
 
 <svelte:window onkeydown={onkey} />
 
 <LandingHero oncompose={goStudio} />
 
-<div class="page" id="studio" bind:this={studioEl}>
-	<header class="studio-head">
-		<p class="kicker">The studio</p>
-		<h2>Compose your bouquet</h2>
-		<p class="lede">Keep it simple. Pick flowers, tie a bow, write a note, and send the link.</p>
-	</header>
+{#snippet chapterBody()}
+	{#if chapter === 1}
+		<div class="chap">
+			<div class="block">
+				<h3><span>A</span> Look</h3>
+				<div class="seg" role="radiogroup" aria-label="Render style">
+					<button type="button" role="radio" aria-checked={style === '3d'} class:on={style === '3d'} onclick={() => (style = '3d')}>3D</button>
+					<button type="button" role="radio" aria-checked={style === 'retro'} class:on={style === 'retro'} onclick={() => (style = 'retro')}>Retro</button>
+				</div>
+				<label class="detail">
+					<span>Detail <b>{clampDetail(detail)}</b></span>
+					<input type="range" min="0" max="100" step="5" bind:value={detail} />
+				</label>
+			</div>
+			<div class="block">
+				<h3><span>B</span> Backdrop</h3>
+				<BgPicker bind:bg />
+			</div>
+			<div class="block reuse">
+				<h3><span>C</span> Bow</h3>
+				<RibbonPicker bind:ribbon />
+			</div>
+			<div class="block reuse">
+				<h3><span>D</span> Little friends</h3>
+				<CritterPicker {critters} onadd={addCritter} onremove={removeCritter} />
+			</div>
+			<div class="row">
+				<button type="button" class="ink" onclick={surprise}>Surprise me</button>
+				<button type="button" class="ink ghost" onclick={clear} disabled={!flowers.length}>Clear vase</button>
+			</div>
+		</div>
+	{:else if chapter === 2}
+		<div class="chap reuse"><LetterEditor bind:letter /></div>
+	{:else if chapter === 3}
+		<div class="chap reuse"><MusicPicker bind:music /></div>
+	{:else}
+		<div class="chap send">
+			<button type="button" class="big-send" onclick={copyLink} disabled={!flowers.length}>
+				<span>Copy the gift link</span>
+				<small>{linkLength ? `${linkLength.toLocaleString()} characters · everything lives in the link` : 'add a flower first'}</small>
+			</button>
+			<div class="row">
+				<button type="button" class="ink" onclick={previewGift} disabled={!flowers.length}>Preview gift</button>
+				<button type="button" class="ink ghost" onclick={savePng} disabled={!flowers.length}>PNG</button>
+				<button type="button" class="ink ghost" onclick={copyText} disabled={!flowers.length}>Text</button>
+			</div>
+			<p class="fine">The recipient sees your backdrop, bow, critters, music and hand-drawn flowers exactly as here.</p>
+		</div>
+	{/if}
+{/snippet}
 
-	<div class="layout">
-		<section class="stage">
-			<StageControls bind:style bind:detail />
-			<div class="drop-host" class:live={!!drag} bind:this={dropEl}>
-				<BouquetStage
-					bind:handle={stage}
-					{flowers}
-					{critters}
-					renderStyle={style}
-					{detail}
-					{ribbon}
-					note={letter.note}
-					{hint}
-					{ongrown}
-					onadvance={advance}
-					dropActive={!!drag && overStage}
-					dropAllowed={!vaseFull}
-					dropName={dragName}
-					locked={!!drag}
-				/>
-			</div>
-			<RibbonPicker bind:ribbon />
-			<div class="actions">
-				<button type="button" class="btn-ghost" onclick={replay} disabled={flowers.length === 0}>Replay bloom</button>
-				<button type="button" class="btn-ghost" onclick={copyText} disabled={flowers.length === 0}>Copy as text</button>
-				<button type="button" class="btn-ghost" onclick={savePng} disabled={flowers.length === 0}>Download PNG</button>
-			</div>
-		</section>
+<section
+	class="studio"
+	id="studio"
+	bind:this={studioEl}
+	class:light={tone.light}
+	style:--bgc={tone.css}
+	aria-label="Bouquet studio"
+>
+	<div class="stage-col">
+		<div class="stage-box">
+		<StudioStage
+			bind:handle={stage}
+			{flowers}
+			{critters}
+			renderStyle={style}
+			{detail}
+			{ribbon}
+			{bg}
+			{selected}
+			locked={!!ghost}
+			anchor={inspectorEl}
+			onselect={select}
+			{onmove}
+			{onscale}
+			onrotate={(on) => (rotating = on)}
+		/>
 
-		<div class="desk">
-			<FlowerPicker
-				{flowers}
-				onadd={add}
-				onremove={remove}
-				onmove={move}
-				onsurprise={surprise}
-				onclear={clear}
-				renderStyle={style}
-				{ondragstart}
-			/>
-			<CritterPicker {critters} onadd={addCritter} onremove={removeCritter} />
-			<LetterEditor bind:letter />
-			<MusicPicker bind:music />
-			<div class="send">
-				<button type="button" class="btn-primary" onclick={copyLink}>Copy gift link</button>
-				<button type="button" class="btn-ghost" onclick={previewGift}>Preview the gift</button>
+		<header class="hud">
+			<div class="brand">
+				<span class="mark">bloom<i>.txt</i></span>
+				<span class="count" title="Stems in the vase"><b>{String(flowers.length).padStart(2, '0')}</b>/{LIMITS.flowers}</span>
 			</div>
-			{#if status}
-				<p class="status" role="status">{status}</p>
+			<div class="stems" role="toolbar" aria-label="Flowers in the bouquet">
+				{#each flowers as f, i (i)}
+					<button
+						type="button"
+						class:on={i === selected}
+						style:--c={flowerHex(f)}
+						aria-label="Select {flowerName(f)} {i + 1}"
+						aria-pressed={i === selected}
+						onclick={() => select(i === selected ? -1 : i)}
+					>{f.custom ? '✎' : '✿'}</button>
+				{/each}
+			</div>
+			<div class="tools">
+				<button type="button" onclick={undo} disabled={!canUndo} title="Undo (⌘Z)" aria-label="Undo">↶</button>
+				<button type="button" onclick={redo} disabled={!canRedo} title="Redo (⇧⌘Z)" aria-label="Redo">↷</button>
+				<button type="button" onclick={replay} title="Replay the bloom (space)" aria-label="Replay the bloom">❀</button>
+				<button type="button" onclick={() => (rotating = stage?.toggleRotate() ?? rotating)} aria-pressed={rotating} title="Spin (R)" aria-label="Toggle spin">{rotating ? '⏸' : '⟳'}</button>
+				<button type="button" onclick={() => setMuted(!muted)} aria-pressed={!muted} title="Sound (M)" aria-label={muted ? 'Sound off' : 'Sound on'}>{muted ? '🔇' : '♪'}</button>
+				<button type="button" onclick={() => (cheats = true)} title="Shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+				<button type="button" class="draw-btn" onclick={() => (drawing = {})} title="Draw a flower (P)">✎ Draw a flower</button>
+			</div>
+		</header>
+
+		<div class="inspector" bind:this={inspectorEl} aria-live="polite">
+			{#if sel}
+				<div class="card">
+					<p class="iname"><em>{flowerName(sel)}</em> <span>#{String(selected + 1).padStart(2, '0')}</span></p>
+					{#if sel.custom}
+						<div class="irow">
+							<button type="button" onclick={() => recolor(selected, -1)} aria-label="Shift hue back">◐</button>
+							<button type="button" onclick={() => recolor(selected, 1)} aria-label="Shift hue forward">◑</button>
+							<button type="button" onclick={() => (drawing = { edit: selected })}>Redraw</button>
+						</div>
+					{:else}
+						<div class="irow dots">
+							{#each COLOR_ORDER as c (c)}
+								<button
+									type="button"
+									class:on={sel.color === c}
+									style:--c={PETAL[c].mid}
+									aria-label={PETAL[c].name}
+									onclick={() => setColor(selected, c)}
+								></button>
+							{/each}
+						</div>
+					{/if}
+					<div class="irow">
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
+						<span class="pct">{Math.round((sel.t?.s ?? 1) * 100)}%</span>
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger">+</button>
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲</button>
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳</button>
+						<button type="button" onclick={() => duplicate(selected)} aria-label="Duplicate" title="Duplicate (D)">×2</button>
+						<button type="button" class="del" onclick={() => remove(selected)} aria-label="Remove">✕</button>
+					</div>
+				</div>
 			{/if}
 		</div>
-	</div>
-</div>
 
-{#if drag}
-	<div
-		class="drag-ghost"
-		class:over={overStage && !vaseFull}
-		style:left="{drag.x}px"
-		style:top="{drag.y}px"
-		aria-hidden="true"
-	>
-		<span class="ghost-swatch" style:background={PETAL[drag.color].mid}></span>
-		<span class="ghost-name">{dragName}</span>
-		<span class="ghost-hint">{overStage ? (vaseFull ? 'Vase is full' : 'Drop to add') : 'Drop on the bouquet'}</span>
+		{#if flowers.length === 0 && !ghost}
+			<div class="empty" aria-hidden="true">
+				<p>an empty vase.</p>
+				<span>drag a seed packet up here, or press <kbd>P</kbd> to draw one</span>
+			</div>
+		{/if}
+
+		{#if ghost}
+			<div class="drop-hint" class:on={ghost.over}>
+				<span>{vaseFull ? 'The vase is full' : ghost.over ? 'Let go to plant it' : 'Drop or fling it onto the stage'}</span>
+			</div>
+		{/if}
+
+		{#if status}
+			<p class="toast" role="status">{status}</p>
+		{/if}
+		</div>
+
+		{#if !mobile}
+			<div class="tray-wrap" bind:this={trayEl}>
+				<SeedTray
+					customs={sketches}
+					renderStyle={style}
+					full={vaseFull}
+					{onpick}
+					{ongrab}
+					ondraw={() => (drawing = {})}
+					onforget={(i) => (sketches = sketches.filter((_, j) => j !== i))}
+				/>
+			</div>
+		{/if}
+
+		{#each bursts as b (b.id)}
+			<div class="burst" style:left="{b.x}px" style:top="{b.y}px" style:--c={b.color} aria-hidden="true">
+				{#each Array.from({ length: b.n }, (_, k) => k) as k (k)}
+					<i style:--a="{(k / b.n) * 360 + (b.id * 37) % 30}deg" style:--d="{50 + ((k * 53 + b.id * 11) % 70)}px">{GLYPHS[(k + b.id) % GLYPHS.length]}</i>
+				{/each}
+			</div>
+		{/each}
+
+	</div>
+
+	{#if mobile}
+		<aside class="sheet" class:open={sheetOpen} bind:this={sheetEl} aria-label="Studio controls">
+			<button type="button" class="handle" onclick={() => (sheetOpen = !sheetOpen)} aria-expanded={sheetOpen} aria-label={sheetOpen ? 'Collapse the controls' : 'Expand the controls'}>
+				<span></span>
+			</button>
+			<div class="tray-wrap m" bind:this={trayEl}>
+				<SeedTray
+					compact
+					customs={sketches}
+					renderStyle={style}
+					full={vaseFull}
+					{onpick}
+					{ongrab}
+					ondraw={() => (drawing = {})}
+					onforget={(i) => (sketches = sketches.filter((_, j) => j !== i))}
+				/>
+			</div>
+			<nav class="tabs" aria-label="Studio chapters">
+				{#each CHAPTERS as c (c.n)}
+					<button type="button" class:on={chapter === c.n && sheetOpen} onclick={() => openChapter(c.n)}>
+						<small>0{c.n}</small>{c.label}
+					</button>
+				{/each}
+			</nav>
+			{#if sheetOpen}
+				<div class="sheet-body">{@render chapterBody()}</div>
+			{/if}
+		</aside>
+	{:else}
+		<aside class="drawer" aria-label="Studio controls">
+			<nav class="tabs" aria-label="Studio chapters">
+				{#each CHAPTERS as c (c.n)}
+					<button type="button" class:on={chapter === c.n} onclick={() => openChapter(c.n)} aria-current={chapter === c.n}>
+						<small>0{c.n}</small>{c.label}
+					</button>
+				{/each}
+			</nav>
+			<div class="drawer-body">{@render chapterBody()}</div>
+		</aside>
+	{/if}
+</section>
+
+{#if ghost}
+	<div class="seed-ghost" bind:this={ghostEl} aria-hidden="true">
+		<FlowerPreview flower={ghost.p} label="" renderStyle={style} width={120} bg={bgOf(bg)} />
+		<span>{flowerName(ghost.p)}</span>
+	</div>
+{/if}
+
+{#if drawing}
+	<Sketchbook
+		initial={drawing.edit !== undefined ? flowers[drawing.edit]?.custom : undefined}
+		full={drawing.edit === undefined && (vaseFull || customKeys.size >= MAX_CUSTOM_FLOWERS)}
+		onadd={onSketch}
+		onclose={() => (drawing = null)}
+	/>
+{/if}
+
+{#if cheats}
+	<div class="scrim" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (cheats = false)}>
+		<div class="cheats" role="dialog" aria-modal="true" aria-labelledby="cheat-title">
+			<h2 id="cheat-title">Studio <em>shortcuts</em></h2>
+			<dl>
+				{#each KEYS as [k, v] (k)}
+					<dt><kbd>{k}</kbd></dt>
+					<dd>{v}</dd>
+				{/each}
+			</dl>
+			<button type="button" class="ink" onclick={() => (cheats = false)}>Got it</button>
+		</div>
 	</div>
 {/if}
 
 <style>
-	.page {
-		width: min(1120px, calc(100% - 2rem));
-		margin: 0 auto;
-		padding: 3.2rem 0 4.5rem;
-		scroll-margin-top: 0;
+	.studio {
+		--hud: #f1e9dc;
 		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 400px;
+		height: 100svh;
+		min-height: 620px;
+		background: var(--s-ink);
+		color: var(--s-ink);
+		scroll-margin-top: 0;
+		overflow: clip;
+		contain: layout paint;
 	}
-	.page::before {
+	.studio.light {
+		--hud: #14110f;
+	}
+	.stage-col {
+		min-width: 0;
+		min-height: 0;
+		display: grid;
+		grid-template-rows: minmax(0, 1fr) auto;
+		background: var(--bgc);
+		transition: background-color 0.45s ease;
+	}
+	.stage-box {
+		position: relative;
+		min-height: 0;
+		overflow: hidden;
+	}
+	/* Vignette keeps ASCII legible on any backdrop. */
+	.stage-box::after {
 		content: '';
 		position: absolute;
-		inset: 0 -50vw;
-		background: var(--paper);
-		z-index: -1;
-		box-shadow: 0 -40px 60px 40px var(--paper);
+		inset: 0;
+		pointer-events: none;
+		background: radial-gradient(120% 95% at 50% 42%, transparent 55%, rgba(0, 0, 0, 0.34));
+		z-index: 1;
 	}
-	.studio-head {
-		margin: 0 0 1.75rem;
-		max-width: 36rem;
+	.studio.light .stage-box::after {
+		background: radial-gradient(120% 95% at 50% 42%, transparent 60%, rgba(60, 40, 20, 0.16));
 	}
-	.kicker {
-		margin: 0 0 0.3rem;
-		font-size: 0.75rem;
-		letter-spacing: 0.18em;
-		text-transform: uppercase;
-		color: var(--rose);
-		font-weight: 800;
+
+	/* ---------------------------------------------------------------- HUD */
+	.hud {
+		position: absolute;
+		z-index: 4;
+		top: 0;
+		left: 0;
+		right: 0;
+		display: flex;
+		align-items: center;
+		gap: 0.8rem;
+		padding: 0.85rem 1rem;
+		color: var(--hud);
+		pointer-events: none;
 	}
-	.studio-head h2 {
+	.hud > * {
+		pointer-events: auto;
+	}
+	.brand {
+		display: flex;
+		align-items: baseline;
+		gap: 0.7rem;
+		flex: none;
+	}
+	.mark {
+		font-family: var(--serif);
+		font-size: 1.7rem;
+		letter-spacing: -0.04em;
+		line-height: 1;
+	}
+	.mark i {
+		color: var(--s-accent);
+	}
+	.count {
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		letter-spacing: 0.1em;
+		opacity: 0.8;
+	}
+	.count b {
+		font-size: 1.05rem;
+		font-weight: 600;
+	}
+	.stems {
+		display: flex;
+		gap: 2px;
+		flex-wrap: wrap;
+		min-width: 0;
+		flex: 1;
+	}
+	.stems button {
+		width: 1.45rem;
+		height: 1.45rem;
+		padding: 0;
+		border: 1.5px solid color-mix(in srgb, var(--hud) 35%, transparent);
+		background: transparent;
+		color: var(--c);
+		font-size: 0.85rem;
+		line-height: 1;
+		cursor: pointer;
+		transition: transform 0.15s var(--ease-out);
+	}
+	.stems button:hover {
+		transform: translateY(-2px);
+	}
+	.stems button.on {
+		border-color: var(--s-acid);
+		background: var(--s-acid);
+		color: var(--s-ink);
+	}
+	.tools {
+		display: flex;
+		gap: 0.3rem;
+		align-items: center;
+		flex: none;
+	}
+	.tools button {
+		min-width: 2.2rem;
+		height: 2.2rem;
+		border: 2px solid var(--hud);
+		background: transparent;
+		color: var(--hud);
+		font-size: 1rem;
+		cursor: pointer;
+		padding: 0 0.5rem;
+		transition:
+			background 0.15s ease,
+			color 0.15s ease;
+	}
+	.tools button:hover:not(:disabled) {
+		background: var(--hud);
+		color: var(--bgc);
+	}
+	.tools button:disabled {
+		opacity: 0.3;
+		cursor: default;
+	}
+	.tools .draw-btn {
+		background: var(--s-accent);
+		border-color: var(--s-accent);
+		color: var(--s-ink);
+		font-family: var(--serif);
+		font-style: italic;
+		font-size: 1.08rem;
+		padding: 0 0.9rem;
+		margin-left: 0.3rem;
+		box-shadow: 3px 3px 0 var(--hud);
+	}
+	.tools .draw-btn:hover {
+		background: var(--s-acid) !important;
+		color: var(--s-ink) !important;
+		border-color: var(--s-acid);
+	}
+
+	/* ---------------------------------------------------------- inspector */
+	.inspector {
+		position: absolute;
+		left: 0;
+		top: 0;
+		z-index: 5;
+		visibility: hidden;
+		pointer-events: none;
+		will-change: transform;
+	}
+	.card {
+		pointer-events: auto;
+		position: absolute;
+		left: 0;
+		bottom: 1.6rem;
+		transform: translateX(-50%);
+		background: var(--s-paper);
+		border: 2px solid var(--s-ink);
+		box-shadow: 4px 4px 0 var(--s-acid);
+		padding: 0.45rem 0.55rem;
+		display: grid;
+		gap: 0.35rem;
+		white-space: nowrap;
+		animation: pop 0.22s var(--ease-out);
+	}
+	.card::after {
+		content: '';
+		position: absolute;
+		left: 50%;
+		bottom: -0.55rem;
+		width: 0.9rem;
+		height: 0.9rem;
+		background: var(--s-paper);
+		border-right: 2px solid var(--s-ink);
+		border-bottom: 2px solid var(--s-ink);
+		transform: translateX(-50%) rotate(45deg);
+	}
+	.iname {
+		margin: 0;
+		font-family: var(--serif);
+		font-size: 1.1rem;
+		line-height: 1;
+	}
+	.iname span {
+		font-family: var(--mono);
+		font-size: 0.66rem;
+		opacity: 0.6;
+	}
+	.irow {
+		display: flex;
+		gap: 0.2rem;
+		align-items: center;
+	}
+	.irow button {
+		min-width: 1.8rem;
+		height: 1.8rem;
+		border: 1.5px solid var(--s-ink);
+		background: transparent;
+		color: var(--s-ink);
+		cursor: pointer;
+		font-size: 0.92rem;
+		padding: 0 0.35rem;
+	}
+	.irow button:hover {
+		background: var(--s-ink);
+		color: var(--s-paper);
+	}
+	.irow .del:hover {
+		background: var(--s-accent);
+		color: var(--s-ink);
+	}
+	.irow.dots button {
+		min-width: 0;
+		width: 1.15rem;
+		height: 1.15rem;
+		border-radius: 50%;
+		background: var(--c);
+	}
+	.irow.dots button.on {
+		box-shadow: 0 0 0 2px var(--s-paper), 0 0 0 3.5px var(--s-ink);
+	}
+	.pct {
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		min-width: 2.6rem;
+		text-align: center;
+	}
+
+	/* -------------------------------------------------------------- empty */
+	.empty {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		display: grid;
+		place-content: center;
+		text-align: center;
+		color: var(--hud);
+		pointer-events: none;
+	}
+	.empty p {
 		margin: 0;
 		font-family: var(--serif);
 		font-style: italic;
-		font-weight: 500;
-		font-size: clamp(1.8rem, 4vw, 2.6rem);
-		letter-spacing: -0.02em;
+		font-size: clamp(2.4rem, 7vw, 5.5rem);
+		letter-spacing: -0.04em;
+		line-height: 1;
 	}
-	.lede {
-		margin: 0.45rem 0 0;
-		color: var(--ink-soft);
-		font-size: 1.02rem;
+	.empty span {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		opacity: 0.75;
+		margin-top: 0.6rem;
 	}
-	.drop-host {
-		min-width: 0;
-		border-radius: var(--radius);
-		transition: box-shadow 0.35s var(--ease-out);
+	kbd {
+		font-family: var(--mono);
+		border: 1.5px solid currentColor;
+		padding: 0 0.3rem;
+		font-size: 0.85em;
 	}
-	.drop-host.live {
-		box-shadow: 0 0 0 3px rgba(196, 92, 122, 0.18);
-	}
-	.drag-ghost {
-		position: fixed;
-		z-index: 80;
-		pointer-events: none;
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.45rem 0.75rem 0.45rem 0.5rem;
-		background: #fffaf5;
-		border: 1px solid var(--line);
-		border-radius: 999px;
-		box-shadow: 0 16px 32px -16px rgba(40, 16, 12, 0.55), 0 0 0 1px rgba(196, 92, 122, 0.12);
-		transform: translate(14px, 18px) rotate(-6deg);
-		font-weight: 700;
-		color: var(--ink);
-		white-space: nowrap;
-		transition: transform 0.25s var(--ease-out), border-color 0.25s ease, box-shadow 0.25s ease;
-	}
-	.drag-ghost.over {
-		transform: translate(14px, 18px) rotate(0deg) scale(1.05);
-		border-color: var(--rose);
-		box-shadow: 0 16px 36px -14px rgba(196, 92, 122, 0.45);
-	}
-	.ghost-swatch {
-		width: 22px;
-		height: 22px;
-		border-radius: 50%;
-		box-shadow: inset 0 0 0 1px rgba(40, 20, 16, 0.15);
-	}
-	.ghost-hint {
-		font-weight: 600;
-		color: var(--ink-soft);
-		font-size: 0.78rem;
-	}
-	.layout {
+	.drop-hint {
+		position: absolute;
+		inset: 4.2rem 1rem 1rem;
+		z-index: 2;
+		border: 3px dashed color-mix(in srgb, var(--hud) 40%, transparent);
 		display: grid;
-		grid-template-columns: minmax(0, 1.2fr) minmax(18rem, 0.9fr);
-		gap: 1.6rem;
-		align-items: start;
+		place-items: start center;
+		padding-top: 1rem;
+		pointer-events: none;
+		transition:
+			border-color 0.2s ease,
+			background 0.2s ease;
 	}
-	.stage,
-	.desk {
-		display: flex;
-		flex-direction: column;
-		gap: 1.05rem;
+	.drop-hint.on {
+		border-color: var(--s-acid);
+		background: color-mix(in srgb, var(--s-acid) 8%, transparent);
 	}
-	.actions,
-	.send {
+	.drop-hint span {
+		font-family: var(--mono);
+		font-size: 0.78rem;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		background: var(--s-ink);
+		color: var(--s-paper);
+		padding: 0.35rem 0.7rem;
+	}
+	.drop-hint.on span {
+		background: var(--s-acid);
+		color: var(--s-ink);
+	}
+
+	/* --------------------------------------------------------------- tray */
+	.tray-wrap {
+		position: relative;
+		z-index: 3;
+		padding: 0 0.8rem 0.8rem;
+		border-top: 2px dashed color-mix(in srgb, var(--hud) 22%, transparent);
+	}
+	.tray-wrap.m {
+		position: static;
+		background: none;
+		padding: 0 0.5rem;
+	}
+
+	/* -------------------------------------------------------------- burst */
+	.burst {
+		position: absolute;
+		z-index: 6;
+		width: 0;
+		height: 0;
+		pointer-events: none;
+	}
+	.burst i {
+		position: absolute;
+		left: 0;
+		top: 0;
+		font-style: normal;
+		font-family: var(--mono);
+		font-weight: 700;
+		font-size: 1.15rem;
+		color: var(--c);
+		text-shadow: 0 0 1px #000;
+		animation: fly 0.9s cubic-bezier(0.15, 0.8, 0.3, 1) forwards;
+	}
+	.burst i:nth-child(3n) {
+		color: var(--s-acid);
+	}
+	@keyframes fly {
+		from {
+			transform: translate(-50%, -50%) rotate(var(--a)) translateY(0) scale(0.4);
+			opacity: 1;
+		}
+		70% {
+			opacity: 1;
+		}
+		to {
+			transform: translate(-50%, -50%) rotate(var(--a)) translateY(calc(var(--d) * -1)) rotate(140deg) scale(1);
+			opacity: 0;
+		}
+	}
+
+	.toast {
+		position: absolute;
+		z-index: 7;
+		left: 50%;
+		top: 4.2rem;
+		transform: translateX(-50%);
+		margin: 0;
+		max-width: min(36rem, calc(100% - 2rem));
+		background: var(--s-acid);
+		color: var(--s-ink);
+		border: 2px solid var(--s-ink);
+		padding: 0.4rem 0.8rem;
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		overflow-wrap: anywhere;
+		animation: pop 0.25s var(--ease-out);
+	}
+
+	/* ------------------------------------------------------------- drawer */
+	.drawer {
+		background: var(--s-paper);
+		border-left: 3px solid var(--s-ink);
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr);
+		min-height: 0;
+	}
+	.tabs {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		border-bottom: 3px solid var(--s-ink);
+	}
+	.tabs button {
+		border: 0;
+		border-right: 2px solid var(--s-ink);
+		background: transparent;
+		color: var(--s-ink);
+		padding: 0.6rem 0.2rem 0.55rem;
+		font-family: var(--serif);
+		font-style: italic;
+		font-size: 1.1rem;
+		line-height: 1;
+		cursor: pointer;
+		display: grid;
+		gap: 0.25rem;
+		justify-items: center;
+		transition: background 0.15s ease;
+	}
+	.tabs button:last-child {
+		border-right: 0;
+	}
+	.tabs button small {
+		font-family: var(--mono);
+		font-style: normal;
+		font-size: 0.62rem;
+		letter-spacing: 0.12em;
+	}
+	.tabs button:hover {
+		background: color-mix(in srgb, var(--s-accent) 18%, transparent);
+	}
+	.tabs button.on {
+		background: var(--s-ink);
+		color: var(--s-paper);
+	}
+	.drawer-body {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 1rem 1.1rem 2rem;
+	}
+	.chap {
+		display: grid;
+		gap: 1.25rem;
+	}
+	.block {
+		display: grid;
+		gap: 0.6rem;
+		padding-bottom: 1.1rem;
+		border-bottom: 1.5px dashed color-mix(in srgb, var(--s-ink) 35%, transparent);
+	}
+	h3 {
+		margin: 0;
+		font-family: var(--serif);
+		font-weight: 400;
+		font-size: 1.55rem;
+		letter-spacing: -0.03em;
+		line-height: 1;
+	}
+	h3 span {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		vertical-align: super;
+		color: var(--s-accent);
+		margin-right: 0.2rem;
+	}
+	.seg {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		border: 2px solid var(--s-ink);
+	}
+	.seg button {
+		border: 0;
+		background: transparent;
+		padding: 0.5rem;
+		font-family: var(--serif);
+		font-size: 1.2rem;
+		cursor: pointer;
+		color: var(--s-ink);
+	}
+	.seg button.on {
+		background: var(--s-ink);
+		color: var(--s-paper);
+	}
+	.detail {
+		display: grid;
+		gap: 0.3rem;
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+	}
+	.detail input {
+		accent-color: var(--s-accent);
+		width: 100%;
+	}
+	.row {
 		display: flex;
-		flex-wrap: wrap;
 		gap: 0.5rem;
+		flex-wrap: wrap;
 	}
-	.status {
+	.ink {
+		border: 2px solid var(--s-ink);
+		background: var(--s-ink);
+		color: var(--s-paper);
+		padding: 0.55rem 1rem;
+		font-family: var(--mono);
+		font-size: 0.78rem;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		cursor: pointer;
+		transition: transform 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+	}
+	.ink:hover:not(:disabled) {
+		transform: translate(-2px, -2px);
+		box-shadow: 3px 3px 0 var(--s-accent);
+	}
+	.ink.ghost {
+		background: transparent;
+		color: var(--s-ink);
+	}
+	.ink:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+	.big-send {
+		display: grid;
+		gap: 0.4rem;
+		text-align: left;
+		border: 3px solid var(--s-ink);
+		background: var(--s-accent);
+		color: var(--s-ink);
+		padding: 1.2rem 1.1rem;
+		cursor: pointer;
+		box-shadow: 6px 6px 0 var(--s-ink);
+		transition: transform 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
+	}
+	.big-send span {
+		font-family: var(--serif);
+		font-style: italic;
+		font-size: 2.1rem;
+		line-height: 0.95;
+		letter-spacing: -0.03em;
+	}
+	.big-send small {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+	}
+	.big-send:hover:not(:disabled) {
+		transform: translate(-3px, -3px);
+		box-shadow: 9px 9px 0 var(--s-ink);
+	}
+	.big-send:disabled {
+		opacity: 0.5;
+	}
+	.fine {
+		margin: 0;
+		font-size: 0.85rem;
+		opacity: 0.75;
+	}
+
+	/* Reused cream components, flattened into the drawer's print style. */
+	.reuse :global(section) {
+		background: transparent !important;
+		box-shadow: none !important;
+		border: 0 !important;
+		padding: 0 !important;
+		border-radius: 0 !important;
+	}
+	.reuse :global(section > .head h2) {
+		font-family: var(--serif);
+		font-weight: 400;
+		font-size: 1.55rem;
+		letter-spacing: -0.03em;
+		margin: 0;
+	}
+	.block.reuse :global(section > .head) {
+		display: none;
+	}
+	.reuse :global(section > .head p) {
+		font-size: 0.88rem;
+		opacity: 0.75;
+	}
+	.reuse :global(button) {
+		border-radius: 0 !important;
+	}
+
+	/* ------------------------------------------------------------- ghost */
+	.seed-ghost {
+		position: fixed;
+		left: 0;
+		top: 0;
+		z-index: 95;
+		pointer-events: none;
+		display: grid;
+		justify-items: center;
+		gap: 0.2rem;
+		padding: 0.4rem 0.4rem 0.3rem;
+		background: var(--s-paper, #f1e9dc);
+		border: 2px solid #14110f;
+		box-shadow: 6px 8px 0 #ff5b2e;
+		will-change: transform;
+	}
+	.seed-ghost span {
+		font-family: var(--serif);
+		font-style: italic;
+		color: #14110f;
+	}
+	.seed-ghost :global(.fp) {
+		background: #14110f;
+	}
+
+	/* ------------------------------------------------------------- modals */
+	.scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 90;
+		background: rgba(10, 8, 7, 0.72);
+		display: grid;
+		place-items: center;
+		padding: 1rem;
+	}
+	.cheats {
+		--s-ink: #14110f;
+		--s-paper: #f1e9dc;
+		--s-accent: #ff5b2e;
+		background: var(--s-paper);
+		color: var(--s-ink);
+		border: 3px solid var(--s-ink);
+		box-shadow: 10px 10px 0 #d7ff3d;
+		padding: 1.3rem 1.5rem;
+		width: min(560px, 100%);
+		max-height: calc(100svh - 2rem);
+		overflow: auto;
+		animation: pop 0.25s var(--ease-out);
+	}
+	.cheats h2 {
+		margin: 0 0 0.8rem;
+		font-family: var(--serif);
+		font-weight: 400;
+		font-size: 2.4rem;
+		letter-spacing: -0.03em;
+		line-height: 1;
+	}
+	.cheats h2 em {
+		color: var(--s-accent);
+	}
+	.cheats dl {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 0.35rem 1rem;
+		margin: 0 0 1rem;
+	}
+	.cheats dt {
+		text-align: right;
+	}
+	.cheats dd {
 		margin: 0;
 		font-size: 0.92rem;
-		color: var(--leaf);
-		background: #e8f4ea;
-		border-radius: 10px;
-		padding: 0.55rem 0.75rem;
-		overflow-wrap: anywhere;
 	}
-	@media (min-width: 901px) {
-		.layout {
-			grid-template-columns: minmax(0, 1.35fr) minmax(20rem, 0.85fr);
-		}
-		.stage {
-			position: sticky;
-			top: 1rem;
+	@keyframes pop {
+		from {
+			opacity: 0;
+			transform: translateY(6px) scale(0.96);
 		}
 	}
-	@media (max-width: 900px) {
-		.layout {
-			grid-template-columns: 1fr;
+	.card {
+		animation-name: cardpop;
+	}
+	@keyframes cardpop {
+		from {
+			opacity: 0;
+			transform: translateX(-50%) translateY(6px) scale(0.94);
 		}
-		.page {
-			padding-top: 2.2rem;
+	}
+	.toast {
+		animation-name: toastpop;
+	}
+	@keyframes toastpop {
+		from {
+			opacity: 0;
+			transform: translateX(-50%) translateY(-6px);
+		}
+	}
+
+	/* ------------------------------------------------------------- mobile */
+	@media (max-width: 1100px) {
+		.studio {
+			grid-template-columns: minmax(0, 1fr) 340px;
+		}
+		.tools .draw-btn {
+			font-size: 0.95rem;
+		}
+		.stems {
+			display: none;
+		}
+	}
+	@media (max-width: 760px) {
+		.studio {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows: minmax(0, 1fr) auto;
+			min-height: 560px;
+		}
+		.hud {
+			flex-wrap: wrap;
+			padding: 0.6rem 0.7rem;
+			gap: 0.4rem;
+		}
+		.mark {
+			font-size: 1.35rem;
+		}
+		.tools {
+			margin-left: auto;
+			flex-wrap: wrap;
+			justify-content: flex-end;
+		}
+		.tools button {
+			min-width: 2rem;
+			height: 2rem;
+			font-size: 0.9rem;
+			padding: 0 0.35rem;
+		}
+		.tools .draw-btn {
+			order: 10;
+			flex-basis: 100%;
+			margin: 0.2rem 0 0;
+			height: 2.3rem;
+		}
+		.sheet.open {
+			max-height: 68svh;
+		}
+		.sheet {
+			position: relative;
+			z-index: 8;
+			max-height: 52svh;
+			background: var(--s-paper);
+			border-top: 3px solid var(--s-ink);
+			display: flex;
+			flex-direction: column;
+			box-shadow: 0 -10px 0 color-mix(in srgb, var(--s-accent) 70%, transparent);
+			transition: max-height 0.35s var(--ease-out);
+		}
+		.handle {
+			align-self: stretch;
+			border: 0;
+			background: transparent;
+			padding: 0.45rem 0 0.15rem;
+			cursor: pointer;
+			display: grid;
+			place-items: center;
+		}
+		.handle span {
+			width: 3.2rem;
+			height: 5px;
+			background: var(--s-ink);
+		}
+		.sheet .tabs {
+			border-top: 2px solid var(--s-ink);
+			border-bottom: 0;
+		}
+		.sheet.open .tabs {
+			border-bottom: 2px solid var(--s-ink);
+		}
+		.sheet-body {
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			padding: 0.9rem 0.9rem 2rem;
+			min-height: 0;
+			flex: 1;
+		}
+		.drop-hint {
+			inset: 6.4rem 0.6rem 0.6rem;
+		}
+		.inspector .card {
+			bottom: 1.2rem;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.burst i,
+		.card,
+		.toast,
+		.cheats {
+			animation: none;
 		}
 	}
 </style>

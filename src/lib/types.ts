@@ -69,9 +69,25 @@ export type Cell = {
 
 export type Grid = (Cell | null)[][];
 
+/** Hand placement on the stage, relative to the automatic dome position. */
+export type FlowerTransform = {
+	/** World-space nudge (about ±0.6). */
+	x?: number;
+	y?: number;
+	z?: number;
+	/** Head scale multiplier (0.5–1.8). */
+	s?: number;
+	/** Spin around the flower's own axis, radians. */
+	r?: number;
+};
+
 export type Placement = {
 	id: FlowerId;
 	color: ColorId;
+	/** A hand-drawn flower; `id` is then the layout base ('daisy'). */
+	custom?: import('./customFlower').CustomFlower;
+	/** Optional hand placement from the studio. */
+	t?: FlowerTransform;
 };
 
 export type Letter = {
@@ -99,11 +115,20 @@ export type Gift = {
 	ribbon?: import('./ribbon').RibbonId;
 	/** Optional music; treat missing as silence. */
 	music?: import('./music').Music;
+	/** Optional stage background, 6-digit hex without '#'; missing = classic night. */
+	bg?: string;
 };
+
+/**
+ * A flower in the payload: [id, color] plus optional hand placement
+ * [x, y, z] (hundredths), scale (percent) and spin (degrees). Hand-drawn
+ * flowers use id `~N` (index into `cf`); older readers simply skip them.
+ */
+export type FlowerTuple = [string, ColorId, ...number[]];
 
 export type GiftPayload = {
 	v: 1;
-	f: [FlowerId, ColorId][];
+	f: FlowerTuple[];
 	t: string;
 	s: string;
 	n: string;
@@ -119,4 +144,8 @@ export type GiftPayload = {
 	b?: string;
 	/** Music: a built-in tune id, or `yt:VIDEOID` / `yt:VIDEOID@seconds`. Omit for silence. */
 	mu?: string;
+	/** Stage background colour (hex, no '#'); omit for the classic night. */
+	bg?: string;
+	/** Hand-drawn flowers: [sym, petalHex, centerHex, strokes]. */
+	cf?: import('./customFlower').CustomTuple[];
 };

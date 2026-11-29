@@ -203,7 +203,7 @@ function whorl(w: Whorl, o: number, sp: number, emit: Emit) {
 	for (let p = 0; p < w.count; p++) petal(w, p, o, sp, emit);
 }
 
-function disc(
+export function disc(
 	R: number,
 	dome: number,
 	lift: number,

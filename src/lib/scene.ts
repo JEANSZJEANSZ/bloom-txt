@@ -2,7 +2,8 @@ import { colorsFor, FLOWER_BY_ID, roleFor } from './flowers';
 import { INKS, STEM } from './palette';
 import { DEFAULT_RIBBON, RIBBON, type RibbonId } from './ribbon';
 import { mulberry32, seedFromFlowers } from './rng';
-import type { ColorId, FlowerId, Placement } from './types';
+import type { ColorId, ColorRole, FlowerId, Placement } from './types';
+import { customRetroFrames, customRoles } from './customFlower';
 
 export type ScenePoint = {
 	x: number;
@@ -122,6 +123,16 @@ function addRibbon(points: ScenePoint[], ribbon: RibbonId = DEFAULT_RIBBON) {
 }
 
 function placeTips(flowers: Placement[], rng: () => number): FlowerTip3[] {
+	const tips = placeTipsAuto(flowers, rng);
+	// Hand placement from the studio (retro sprites are larger, so nudge more).
+	return tips.map((t, i) => {
+		const h = flowers[i]?.t;
+		if (!h) return t;
+		return { ...t, x: t.x + (h.x ?? 0) * 2.2, y: Math.max(0.6, t.y + (h.y ?? 0) * 2.2), z: t.z + (h.z ?? 0) * 2.2 };
+	});
+}
+
+function placeTipsAuto(flowers: Placement[], rng: () => number): FlowerTip3[] {
 	const n = flowers.length;
 	if (n === 0) return [];
 	if (n === 1) {
@@ -171,8 +182,9 @@ function stampFlower(
 	frameIndex: number,
 	art: string[],
 	petal: ColorId,
+	roles?: Record<ColorRole, string>,
 ) {
-	const palette = colorsFor(tip.id, petal);
+	const palette = roles ?? colorsFor(tip.id, petal);
 	const h = art.length;
 	const w = Math.max(...art.map((l) => l.length));
 	const ax = Math.floor(w / 2);
@@ -261,8 +273,10 @@ export function buildScene(flowers: Placement[], fill = 64, ribbon: RibbonId = D
 	flowers.forEach((f, i) => {
 		const tip = tips[i];
 		const def = FLOWER_BY_ID[f.id];
-		def.frames.forEach((frame, fi) => {
-			stampFlower(points, tip, i, fi, frame.art, f.color);
+		const frames = f.custom ? customRetroFrames(f.custom, def.frames.length) : def.frames;
+		const roles = f.custom ? customRoles(f.custom) : undefined;
+		frames.forEach((frame, fi) => {
+			stampFlower(points, tip, i, fi, frame.art, f.color, roles);
 		});
 	});
 

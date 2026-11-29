@@ -5,7 +5,8 @@ import { COLOR_ORDER } from './palette';
 import { clampDetail, DEFAULT_DETAIL } from './look';
 import { decodeMusic, encodeMusic } from './music';
 import { DEFAULT_RIBBON, isRibbonId, ribbonOf } from './ribbon';
-import type { ColorId, CritterId, Gift, GiftPayload, OccasionId, Placement } from './types';
+import { CUSTOM_BASE, customKey, decodeCustom, encodeCustom, isHex6, MAX_CUSTOM_FLOWERS, type CustomFlower } from './customFlower';
+import type { ColorId, CritterId, FlowerTransform, FlowerTuple, Gift, GiftPayload, OccasionId, Placement } from './types';
 import { LIMITS } from './types';
 
 const OCCASIONS: OccasionId[] = ['love', 'birthday', 'thanks', 'surprise', 'because'];
@@ -25,6 +26,39 @@ function clip(s: unknown, max: number): string {
 		.slice(0, max);
 }
 
+const T_LIMIT = { pos: 0.8, sMin: 0.5, sMax: 1.8 };
+
+/** Hand placement → trailing ints [x, y, z, scale%, spin°], trimmed of defaults. */
+export function transformTuple(t?: FlowerTransform): number[] {
+	if (!t) return [];
+	const q = (v: number | undefined) => Math.round(Math.max(-T_LIMIT.pos, Math.min(T_LIMIT.pos, v ?? 0)) * 100);
+	const s = Math.round(Math.max(T_LIMIT.sMin, Math.min(T_LIMIT.sMax, t.s ?? 1)) * 100);
+	let r = Math.round((((t.r ?? 0) * 180) / Math.PI) % 360);
+	if (r < 0) r += 360;
+	const out = [q(t.x), q(t.y), q(t.z), s, r];
+	const def = [0, 0, 0, 100, 0];
+	while (out.length && out[out.length - 1] === def[out.length - 1]) out.pop();
+	return out;
+}
+
+export function transformFrom(rest: unknown[]): FlowerTransform | undefined {
+	if (!rest.length) return undefined;
+	const n = (i: number, d: number) => (typeof rest[i] === 'number' && Number.isFinite(rest[i]) ? (rest[i] as number) : d);
+	const clampP = (v: number) => Math.max(-T_LIMIT.pos, Math.min(T_LIMIT.pos, v / 100));
+	const t: FlowerTransform = {};
+	const x = clampP(n(0, 0));
+	const y = clampP(n(1, 0));
+	const z = clampP(n(2, 0));
+	const s = Math.max(T_LIMIT.sMin, Math.min(T_LIMIT.sMax, n(3, 100) / 100));
+	const r = ((n(4, 0) % 360) * Math.PI) / 180;
+	if (x) t.x = x;
+	if (y) t.y = y;
+	if (z) t.z = z;
+	if (s !== 1) t.s = s;
+	if (r) t.r = r;
+	return Object.keys(t).length ? t : undefined;
+}
+
 export function toPayload(gift: Gift): GiftPayload {
 	const critters = (gift.critters ?? [])
 		.slice(0, LIMITS.critters)
@@ -32,7 +66,7 @@ export function toPayload(gift: Gift): GiftPayload {
 		.filter((id): id is CritterId => isCritterId(id));
 	const payload: GiftPayload = {
 		v: 1,
-		f: gift.flowers.slice(0, LIMITS.flowers).map((p) => [p.id, p.color]),
+		f: [],
 		t: clip(gift.letter.to, LIMITS.to),
 		s: clip(gift.letter.from, LIMITS.from),
 		n: clip(gift.letter.note, LIMITS.note),
@@ -41,6 +75,25 @@ export function toPayload(gift: Gift): GiftPayload {
 			.slice(0, LIMITS.message),
 		o: isOccasion(gift.letter.occasion) ? gift.letter.occasion : 'because',
 	};
+	// Flowers, with hand-drawn ones pooled (deduplicated) into `cf`.
+	const pool: CustomFlower[] = [];
+	const poolKeys: string[] = [];
+	for (const p of gift.flowers.slice(0, LIMITS.flowers)) {
+		let id: string = p.id;
+		if (p.custom) {
+			const k = customKey(p.custom);
+			let ix = poolKeys.indexOf(k);
+			if (ix < 0) {
+				if (pool.length >= MAX_CUSTOM_FLOWERS) continue;
+				ix = pool.length;
+				pool.push(p.custom);
+				poolKeys.push(k);
+			}
+			id = `~${ix}`;
+		}
+		payload.f.push([id, p.color, ...transformTuple(p.t)]);
+	}
+	if (pool.length) payload.cf = pool.map(encodeCustom);
 	if (critters.length) payload.c = critters;
 	if (gift.style === 'retro') payload.r = 'retro';
 	const detail = clampDetail(gift.detail, DEFAULT_DETAIL);
@@ -49,16 +102,25 @@ export function toPayload(gift: Gift): GiftPayload {
 	if (ribbon !== DEFAULT_RIBBON) payload.b = ribbon;
 	const mu = encodeMusic(gift.music);
 	if (mu) payload.mu = mu;
+	if (isHex6(gift.bg)) payload.bg = gift.bg;
 	return payload;
 }
 
 export function fromPayload(p: GiftPayload): Gift {
-	const flowers: Placement[] = (p.f ?? [])
-		.slice(0, LIMITS.flowers)
-		.filter((pair): pair is [Placement['id'], Placement['color']] => {
-			return Array.isArray(pair) && isFlowerId(pair[0]) && isColorId(pair[1]);
-		})
-		.map(([id, color]) => ({ id, color }));
+	const customs = (Array.isArray(p.cf) ? p.cf : []).slice(0, MAX_CUSTOM_FLOWERS).map(decodeCustom);
+	const flowers: Placement[] = [];
+	for (const tuple of Array.isArray(p.f) ? p.f.slice(0, LIMITS.flowers) : []) {
+		if (!Array.isArray(tuple) || !isColorId(tuple[1])) continue;
+		const [id, color, ...rest] = tuple as FlowerTuple;
+		const t = transformFrom(rest);
+		if (typeof id === 'string' && id.startsWith('~')) {
+			const custom = customs[Number(id.slice(1))];
+			if (!custom) continue;
+			flowers.push({ id: CUSTOM_BASE, color, custom, ...(t ? { t } : {}) });
+		} else if (isFlowerId(id)) {
+			flowers.push({ id, color, ...(t ? { t } : {}) });
+		}
+	}
 
 	const critters = (p.c ?? [])
 		.slice(0, LIMITS.critters)
@@ -85,6 +147,7 @@ export function fromPayload(p: GiftPayload): Gift {
 	if (isRibbonId(p.b) && p.b !== DEFAULT_RIBBON) gift.ribbon = p.b;
 	const music = decodeMusic(p.mu);
 	if (music.kind !== 'none') gift.music = music;
+	if (isHex6(p.bg)) gift.bg = p.bg;
 	return gift;
 }
 
