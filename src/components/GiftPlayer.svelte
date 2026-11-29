@@ -1,15 +1,17 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { TUNES, type SongHandle, type TuneId } from '../lib/music';
+	import type { SongHandle } from '../lib/music';
 
 	let {
-		id,
+		name,
+		glyph = '♪',
 		song,
 		muted = $bindable(false),
 		failed = false,
 		ontoggle,
 	}: {
-		id: TuneId;
+		name: string;
+		glyph?: string;
 		song: SongHandle | null;
 		muted?: boolean;
 		failed?: boolean;
@@ -50,12 +52,12 @@
 	class:muted
 	onclick={() => ontoggle?.()}
 	aria-pressed={!muted}
-	aria-label={failed ? `${TUNES[id].name} could not load` : muted ? `Play ${TUNES[id].name}` : `Mute ${TUNES[id].name}`}
+	aria-label={failed ? `${name} could not load` : muted ? `Play ${name}` : `Mute ${name}`}
 	title={failed ? 'The song could not load' : muted ? 'Sound on' : 'Sound off'}
 >
-	<span class="g" aria-hidden="true">{TUNES[id].glyph}</span>
+	<span class="g" aria-hidden="true">{glyph}</span>
 	<span class="wave" aria-hidden="true">{failed ? '×'.repeat(N) : wave}</span>
-	<span class="name">{TUNES[id].name}</span>
+	<span class="name">{name}</span>
 	<span class="st" aria-hidden="true">{muted ? '▶' : '❚❚'}</span>
 </button>
 
@@ -98,6 +100,11 @@
 	.st {
 		color: rgba(241, 233, 220, 0.65);
 		font-size: 0.6rem;
+	}
+	@media (pointer: coarse) {
+		.player {
+			min-height: 44px;
+		}
 	}
 	@media (max-width: 520px) {
 		.name {

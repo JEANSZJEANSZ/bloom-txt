@@ -1,30 +1,19 @@
 import { TERMINAL_BG } from './palette';
 import { INKS } from './palette';
 import type { Grid } from './types';
+import { inkFor, type InkAdjust } from './contrast';
 
-/** Stage background: '#rrggbb' plus whether ASCII ink must be darkened for contrast. */
-export type StageBg = { css: string; light: boolean };
+/**
+ * Stage background: '#rrggbb', whether it reads as light (for UI chrome), and
+ * the contrast-safe ink mapping glyph colours go through on this backdrop.
+ */
+export type StageBg = { css: string; light: boolean; ink: InkAdjust };
 
 export function stageBg(hex?: string | null): StageBg {
 	const h = hex && /^[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : TERMINAL_BG.slice(1);
 	const v = parseInt(h, 16);
 	const lum = (0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255)) / 255;
-	return { css: `#${h}`, light: lum > 0.5 };
-}
-
-const darkInk = new Map<string, string>();
-/** Darker, richer version of a glyph colour for light backgrounds. */
-function inkOn(color: string, light: boolean): string {
-	if (!light || !color.startsWith('#') || color.length !== 7) return color;
-	let v = darkInk.get(color);
-	if (!v) {
-		const n = parseInt(color.slice(1), 16);
-		const f = (c: number) => Math.round(c * 0.5);
-		v = `#${((f((n >> 16) & 255) << 16) | (f((n >> 8) & 255) << 8) | f(n & 255)).toString(16).padStart(6, '0')}`;
-		if (darkInk.size > 4000) darkInk.clear();
-		darkInk.set(color, v);
-	}
-	return v;
+	return { css: `#${h}`, light: lum > 0.5, ink: inkFor(v) };
 }
 
 const FONT_STACK = '"IBM Plex Mono", "IBMPlexMono", ui-monospace, monospace';
@@ -105,7 +94,8 @@ export function drawGrid(
 
 	ctx.save();
 	ctx.globalAlpha = flicker;
-	ctx.font = `${fontSize}px ${FONT_STACK}`;
+	// Dark ink on light paper reads thinner: give it a heavier cut.
+	ctx.font = `${bg.ink.mode === 'darken' ? '600 ' : ''}${fontSize}px ${FONT_STACK}`;
 	ctx.textBaseline = 'top';
 	ctx.textAlign = 'left';
 
@@ -116,7 +106,7 @@ export function drawGrid(
 		for (let x = 0; x < cols; x++) {
 			const cell = row[x];
 			if (!cell) continue;
-			const ink = inkOn(cell.color, bg.light);
+			const ink = bg.ink.css(cell.color);
 			let b = batches.get(ink);
 			if (!b) {
 				b = [];
@@ -133,7 +123,7 @@ export function drawGrid(
 	}
 
 	if (note.trim()) {
-		ctx.fillStyle = INKS.note;
+		ctx.fillStyle = bg.ink.css(INKS.note);
 		ctx.globalAlpha = flicker * 0.82;
 		ctx.textAlign = 'center';
 		ctx.fillText(note.trim(), width / 2, padY + rows * lineHeight + 8);
@@ -156,6 +146,7 @@ type GlyphAtlas = {
 	canvas: HTMLCanvasElement;
 	ctx: CanvasRenderingContext2D;
 	fontPx: number;
+	weight: number;
 };
 
 type FrameBuf = {
@@ -182,8 +173,8 @@ function colorInt(c: string): number {
 	return v;
 }
 
-function getAtlas(fontPx: number, cw: number, ch: number): GlyphAtlas {
-	const key = `${fontPx.toFixed(2)}|${cw}|${ch}`;
+function getAtlas(fontPx: number, cw: number, ch: number, weight = 600): GlyphAtlas {
+	const key = `${fontPx.toFixed(2)}|${cw}|${ch}|${weight}`;
 	const hit = atlases.get(key);
 	if (hit) return hit;
 	if (atlases.size > 4) atlases.clear();
@@ -191,7 +182,7 @@ function getAtlas(fontPx: number, cw: number, ch: number): GlyphAtlas {
 	canvas.width = cw;
 	canvas.height = ch;
 	const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-	const made: GlyphAtlas = { key, cw, ch, masks: new Map(), canvas, ctx, fontPx };
+	const made: GlyphAtlas = { key, cw, ch, masks: new Map(), canvas, ctx, fontPx, weight };
 	atlases.set(key, made);
 	return made;
 }
@@ -201,7 +192,7 @@ function glyphMask(a: GlyphAtlas, glyph: string): Uint8Array {
 	if (m) return m;
 	const { ctx, cw, ch } = a;
 	ctx.clearRect(0, 0, cw, ch);
-	ctx.font = `600 ${a.fontPx}px ${FONT_STACK}`;
+	ctx.font = `${a.weight} ${a.fontPx}px ${FONT_STACK}`;
 	ctx.textBaseline = 'middle';
 	ctx.textAlign = 'center';
 	ctx.fillStyle = '#fff';
@@ -272,11 +263,14 @@ export function drawGridFast(
 	const W = direct ? ctx.canvas.width : Math.max(1, Math.round(width * d));
 	const H = direct ? ctx.canvas.height : Math.max(1, Math.round(height * d));
 	const fb = getFrameBuf(W, H, metrics, d, bg);
-	const light = bg.light;
-	const fillK = light ? 0.62 : 0.45;
+	const ink = bg.ink;
+	const darken = ink.mode === 'darken';
+	// Surface fill strength: on light paper the (already darkened) ink fills a
+	// bit more so petals read as solid colour, glyphs carve texture on top.
+	const fillK = darken ? 0.55 : 0.45;
 	const cw = Math.max(1, Math.ceil(charW * d));
 	const chh = Math.max(1, Math.ceil(lineHeight * d));
-	const a = getAtlas(fontSize * d, cw, chh);
+	const a = getAtlas(fontSize * d, cw, chh, darken ? 700 : 600);
 	const px = fb.px;
 	px.set(fb.bg);
 	const le = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
@@ -295,11 +289,11 @@ export function drawGridFast(
 			// the surface fill is blended once per pixel (overlapping 1px
 			// columns used to double-blend into shifting seams).
 			const xSpan = Math.min(cw, Math.round((padX + (x + 1) * charW) * d) - x0);
-			const rgb = cell.rgb ?? colorInt(cell.color);
-			// On light paper, ink is darkened so pale petals keep their edges.
-			const r = light ? ((rgb >> 16) & 255) * 0.5 : (rgb >> 16) & 255;
-			const g = light ? ((rgb >> 8) & 255) * 0.5 : (rgb >> 8) & 255;
-			const b = light ? (rgb & 255) * 0.5 : rgb & 255;
+			// Contrast-safe ink for this backdrop (identity on the default black).
+			const rgb = ink.rgb(cell.rgb ?? colorInt(cell.color));
+			const r = (rgb >> 16) & 255;
+			const g = (rgb >> 8) & 255;
+			const b = rgb & 255;
 			const fill = FILL_KINDS.has(cell.kind);
 			const mask = glyphMask(a, cell.ch);
 			const yMax = Math.min(ySpan, H - y0);
@@ -360,7 +354,7 @@ export function drawGridFast(
 	if (note.trim()) {
 		ctx.font = `${Math.max(9, Math.min(13, width / 70))}px ${FONT_STACK}`;
 		ctx.textBaseline = 'top';
-		ctx.fillStyle = INKS.note;
+		ctx.fillStyle = bg.ink.css(INKS.note);
 		ctx.globalAlpha = flicker * 0.82;
 		ctx.textAlign = 'center';
 		ctx.fillText(note.trim(), width / 2, padY + rows * lineHeight + 8);

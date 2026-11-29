@@ -1,6 +1,22 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { TUNES, TUNE_IDS, playSong, unlockAudio, type Music, type SongHandle, type TuneId } from '../lib/music';
+	import {
+		TUNES,
+		TUNE_IDS,
+		YT_DEFAULT_CLIP,
+		YT_MAX_CLIP,
+		cleanClip,
+		clipError,
+		formatTime,
+		parseTime,
+		parseYouTubeUrl,
+		playSong,
+		unlockAudio,
+		type Music,
+		type SongHandle,
+		type TuneId,
+	} from '../lib/music';
+	import { mountYouTubeClip, type YtClipHandle } from '../lib/ytPlayer';
 
 	let { music = $bindable() }: { music: Music } = $props();
 
@@ -12,12 +28,84 @@
 	let bars = $state('▁▁▁▁▁▁▁▁');
 	const BLOCKS = ' ▁▂▃▄▅▆▇█';
 
+	/* ---------------------------------------------------- your song (YouTube) */
+	const initYt = music.kind === 'youtube' ? music : null;
+	let ytUrl = $state(initYt ? `https://youtu.be/${initYt.id}` : '');
+	let ytStart = $state(initYt ? formatTime(initYt.start) : '0:00');
+	let ytEnd = $state(initYt ? formatTime(initYt.end) : formatTime(YT_DEFAULT_CLIP));
+	let ytOpen = $state(!!initYt);
+	let ytPrev = $state(false);
+	let ytBox: HTMLDivElement | undefined = $state();
+	let ytH: YtClipHandle | null = null;
+	let ytNote = $state('');
+	const parsed = $derived(parseYouTubeUrl(ytUrl));
+	const sSec = $derived(parseTime(ytStart));
+	const eSec = $derived(parseTime(ytEnd));
+	const ytErr = $derived(!ytUrl.trim() ? '' : !parsed ? 'That doesn’t look like a YouTube link.' : clipError(sSec, eSec));
+	let lastId = initYt?.id ?? '';
+
+	// A new link: take its ?t= as the start and default to a 90 s clip.
+	$effect(() => {
+		const p = parsed;
+		if (!p || p.id === lastId) return;
+		lastId = p.id;
+		const st = p.start ?? 0;
+		ytStart = formatTime(st);
+		ytEnd = formatTime(st + YT_DEFAULT_CLIP);
+	});
+	// Valid input → it becomes the gift's music.
+	$effect(() => {
+		if (!ytOpen || !parsed || ytErr || sSec == null || eSec == null) return;
+		const c = cleanClip(sSec, eSec);
+		const cur = music;
+		if (cur.kind === 'youtube' && cur.id === parsed.id && cur.start === c.start && cur.end === c.end) return;
+		music = { kind: 'youtube', id: parsed.id, ...c };
+	});
+
+	function openYt() {
+		stopPreview();
+		ytOpen = true;
+	}
+	function previewYt() {
+		if (ytPrev) {
+			stopYt();
+			return;
+		}
+		if (!parsed || ytErr || sSec == null || eSec == null || !ytBox) return;
+		stopPreview();
+		ytPrev = true;
+		ytNote = '';
+		const c = cleanClip(sSec, eSec);
+		const h = mountYouTubeClip(ytBox, parsed.id, c.start, c.end);
+		ytH = h;
+		h.onerror = (code) => {
+			ytNote = code === 101 || code === 150 || code === 153 ? 'The owner blocks embedding — the gift will play Soft piano instead.' : 'This video can’t play — the gift will fall back to Soft piano.';
+		};
+		h.play();
+	}
+	function stopYt() {
+		ytH?.stop();
+		ytH = null;
+		ytPrev = false;
+		ytBox?.replaceChildren();
+	}
+	function nudge(which: 's' | 'e', d: number) {
+		const v = (which === 's' ? sSec : eSec) ?? 0;
+		const n = formatTime(Math.max(0, v + d));
+		if (which === 's') ytStart = n;
+		else ytEnd = n;
+	}
+
 	function chooseNone() {
+		ytOpen = false;
+		stopYt();
 		stopPreview();
 		music = { kind: 'none' };
 	}
 
 	function chooseTune(id: TuneId) {
+		ytOpen = false;
+		stopYt();
 		music = { kind: 'tune', id };
 	}
 
@@ -63,13 +151,16 @@
 		bars = '▁▁▁▁▁▁▁▁';
 	}
 
-	onDestroy(stopPreview);
+	onDestroy(() => {
+		stopPreview();
+		stopYt();
+	});
 </script>
 
 <section class="music" aria-labelledby="music-title">
 	<div class="head">
 		<h2 id="music-title">A song for the bloom</h2>
-		<p>It starts when they break the seal and plays softly through the letter. Every song is an original, hosted with the gift.</p>
+		<p>It starts when they break the seal and plays softly through the letter. Pick an original song, or loop a part of one from YouTube.</p>
 	</div>
 
 	<div class="choices" role="radiogroup" aria-labelledby="music-title">
@@ -99,7 +190,49 @@
 				</button>
 			</div>
 		{/each}
+		<div class="row yt-row" class:on={music.kind === 'youtube' && ytOpen}>
+			<button type="button" class="pick" role="radio" aria-checked={music.kind === 'youtube' && ytOpen} onclick={openYt}>
+				<i aria-hidden="true">▶</i>
+				<span class="title">Your song</span>
+				<span class="blurb">Paste a YouTube link, loop the best part.</span>
+			</button>
+		</div>
 	</div>
+	{#if ytOpen}
+		<div class="ytbox">
+			<label class="f">
+				<span>youtube link</span>
+				<input type="url" inputmode="url" autocomplete="off" placeholder="https://youtu.be/… (watch, shorts, music, ?t= ok)" bind:value={ytUrl} />
+			</label>
+			<div class="times">
+				<label class="f">
+					<span>start</span>
+					<span class="tf">
+						<button type="button" onclick={() => nudge('s', -5)} aria-label="Start 5 seconds earlier">−</button>
+						<input type="text" inputmode="numeric" placeholder="0:45" bind:value={ytStart} aria-invalid={sSec == null} />
+						<button type="button" onclick={() => nudge('s', 5)} aria-label="Start 5 seconds later">+</button>
+					</span>
+				</label>
+				<label class="f">
+					<span>end</span>
+					<span class="tf">
+						<button type="button" onclick={() => nudge('e', -5)} aria-label="End 5 seconds earlier">−</button>
+						<input type="text" inputmode="numeric" placeholder="1:30" bind:value={ytEnd} aria-invalid={eSec == null} />
+						<button type="button" onclick={() => nudge('e', 5)} aria-label="End 5 seconds later">+</button>
+					</span>
+				</label>
+			</div>
+			<p class="fine">
+				{#if ytErr}<b>{ytErr}</b>{:else if parsed && sSec != null && eSec != null}loops {formatTime(sSec)} → {formatTime(eSec)} · {eSec - sSec}s (max {YT_MAX_CLIP / 60} min){:else}mm:ss · up to {YT_MAX_CLIP / 60} minutes{/if}
+			</p>
+			<button type="button" class="ytplay" onclick={previewYt} disabled={!parsed || !!ytErr} aria-pressed={ytPrev}>
+				{ytPrev ? '■ Stop preview' : '▶ Preview the clip'}
+			</button>
+			<div class="ytscreen" class:on={ytPrev}><div bind:this={ytBox}></div></div>
+			{#if ytNote}<p class="err" role="status">{ytNote}</p>{/if}
+			<p class="fine">Plays in a small YouTube player on their page. If the video can’t be embedded, they hear Soft piano.</p>
+		</div>
+	{/if}
 	{#if err}<p class="err" role="status">{err}</p>{/if}
 </section>
 
@@ -195,6 +328,114 @@
 	.play:focus-visible {
 		outline: 3px solid #ff5b2e;
 		outline-offset: -3px;
+	}
+	.ytbox {
+		margin-top: 0.6rem;
+		border: 2px solid #14110f;
+		background: #fff8ec;
+		color: #14110f;
+		box-shadow: 4px 4px 0 #ff5b2e;
+		padding: 0.6rem;
+		display: grid;
+		gap: 0.5rem;
+	}
+	.f {
+		display: grid;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+	.f > span:first-child,
+	.fine {
+		font-family: var(--mono);
+		font-size: 0.66rem;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		margin: 0;
+	}
+	.fine {
+		opacity: 0.75;
+	}
+	.fine b {
+		color: #a43333;
+		opacity: 1;
+	}
+	.ytbox input {
+		font-family: var(--mono);
+		font-size: max(16px, 0.9rem);
+		border: 2px solid #14110f;
+		border-radius: 0;
+		background: #fff;
+		color: #14110f;
+		padding: 0.45rem 0.5rem;
+		min-height: 44px;
+		box-sizing: border-box;
+		width: 100%;
+		min-width: 0;
+	}
+	.ytbox input[aria-invalid='true'] {
+		border-color: #a43333;
+	}
+	.times {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.5rem;
+	}
+	.tf {
+		display: grid;
+		grid-template-columns: 44px 1fr 44px;
+	}
+	.tf input {
+		text-align: center;
+		border-left: 0;
+		border-right: 0;
+	}
+	.tf button,
+	.ytplay {
+		min-height: 44px;
+		border: 2px solid #14110f;
+		background: #14110f;
+		color: #d7ff3d;
+		font-family: var(--mono);
+		font-size: 0.9rem;
+		cursor: pointer;
+		border-radius: 0;
+	}
+	.ytplay {
+		font-size: 0.72rem;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+	}
+	.ytplay:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+	.ytplay[aria-pressed='true'] {
+		background: #ff5b2e;
+		color: #14110f;
+	}
+	/* YouTube needs at least a 200×200 viewport. */
+	.ytscreen {
+		display: none;
+		border: 2px solid #14110f;
+		background: #14110f;
+		aspect-ratio: 16 / 9;
+		min-height: 200px;
+	}
+	.ytscreen.on {
+		display: block;
+	}
+	.ytscreen > div,
+	.ytscreen :global(iframe) {
+		width: 100%;
+		height: 100%;
+		min-height: 200px;
+		border: 0;
+		display: block;
+	}
+	@media (max-width: 380px) {
+		.times {
+			grid-template-columns: 1fr;
+		}
 	}
 	.err {
 		margin: 0.4rem 0 0;

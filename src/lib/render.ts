@@ -1,4 +1,4 @@
-import { bez, bezTangent, buildScene3, densityFor, KIND_DECO, KIND_FLOWER, KIND_LEAF, KIND_RIBBON, KIND_STEM, KIND_WRAP, type Scene3 } from './bouquet3d';
+import { bez, bezTangent, buildScene3, densityFor, KIND_DECO, KIND_FLOWER, KIND_LEAF, KIND_RIBBON, KIND_STEM, KIND_WRAP, SID_DRAWN_BOW, type Scene3 } from './bouquet3d';
 import { cleanDress, dressKey, type Dress } from './dress';
 import { buildDecos, DECO_SID, type DecoBuild } from './dress3d';
 import { DEFAULT_RIBBON, ribbonOf, type RibbonId } from './ribbon';
@@ -89,6 +89,8 @@ export type RenderResult = {
 	heads: { cx: number; cy: number; depth: number }[];
 	/** Projected decoration centres (grid cells), in dress.deco order. */
 	decoHeads?: { cx: number; cy: number; depth: number }[];
+	/** Cell box [c0, c1) × [r0, r1) covered by the selected flower / decoration. */
+	selBox?: { c0: number; r0: number; c1: number; r1: number };
 	/** Hand-offset world units per grid column near the bouquet centre (rows: divide by aspect). */
 	cellWorld: number;
 };
@@ -759,7 +761,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const col0 = Math.floor(fx);
 		// Flowers also cover the two nearest rows so hanging petals form a solid
 		// surface; stems stay 2×1 so the bunch does not get any fatter.
-		const solid = kind === KIND_FLOWER || kind >= KIND_WRAP;
+		const solid = kind === KIND_FLOWER || kind >= KIND_WRAP || sid === SID_DRAWN_BOW;
 		const row0 = solid ? Math.floor(fy) : Math.round(fy);
 		const row1 = solid ? row0 + 1 : row0;
 		if (col0 < -1 || row0 >= rows || row1 < 0 || col0 >= cols) return;
@@ -830,7 +832,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	// petals always stay in front of their stems.
 	const baseLeaf = easeOutCubic((g - 0.1) / 0.28);
 	const ribbon = easeOutCubic((g - 0.08) / 0.12);
-	const splatGroup = (grp: (typeof scene.groups)[number], limit: number, unfurl: number) => {
+	const splatGroup = (grp: (typeof scene.groups)[number], limit: number, unfurl: number, front = grp.front ?? 0) => {
 		if (limit <= 0 || unfurl <= 0) return;
 		const P = grp.pos;
 		const Nn = grp.nor;
@@ -839,6 +841,9 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const o = grp.origin;
 		const count = A.length;
 		const sid = grp.sid ?? 1000 + grp.kind;
+		// A front-facing part (a drawn bow) wins over leaves arching in front of it
+		// while it faces the camera; the bias fades out as it turns away.
+		const bias = front ? front * Math.max(0, cy) : 0;
 		for (let i = 0; i < count; i++) {
 			if (A[i] > limit) continue;
 			const k = i * 3;
@@ -850,7 +855,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 				y = o.y + (y - o.y) * unfurl;
 				z = o.z + (z - o.z) * unfurl;
 			}
-			splat(x, y, z, Nn[k], Nn[k + 1], Nn[k + 2], C[i], grp.kind, 0, 1, sid);
+			splat(x, y, z, Nn[k], Nn[k + 1], Nn[k + 2], C[i], grp.kind, 0, 1, sid, bias);
 		}
 	};
 	const layers = opts._layers ?? 'all';
@@ -868,7 +873,8 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	}
 	if (layers !== 'flowers') {
 		for (const grp of scene.groups) if (grp.kind === KIND_WRAP) splatGroup(grp, 0.2 + baseLeaf, ribbon);
-		for (const grp of decos.groups) splatGroup(grp, 1, ribbon);
+		// Charms hang on the ribbon in front of any drawn bow.
+		for (const grp of decos.groups) splatGroup(grp, 1, ribbon, opts.dress?.bow === 'drawn' ? 0.45 : 0);
 	}
 
 	// Flowers: bud → bloom by blending openness keyframes.
@@ -1072,6 +1078,11 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			: opts.selectedDeco !== undefined && opts.selectedDeco >= 0
 				? DECO_SID + opts.selectedDeco
 				: 0;
+	// Screen box (in cells) of the selected item, for placing the edit card.
+	let sc0 = Infinity;
+	let sr0 = Infinity;
+	let sc1 = -Infinity;
+	let sr1 = -Infinity;
 	for (let r = 0; r < rows; r++) {
 		const row = grid[r];
 		const base = r * cols;
@@ -1080,6 +1091,12 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			const z = Z[idx];
 			if (z === -Infinity) continue;
 			const id = ID[idx];
+			if (selId && id === selId) {
+				if (c < sc0) sc0 = c;
+				if (c > sc1) sc1 = c;
+				if (r < sr0) sr0 = r;
+				if (r > sr1) sr1 = r;
+			}
 			let edge = 0;
 			if (c > 0 && ID[idx - 1] !== id && Z[idx - 1] - z > 0.02) edge++;
 			if (c < cols - 1 && ID[idx + 1] !== id && Z[idx + 1] - z > 0.02) edge++;
@@ -1145,6 +1162,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			const yi = Math.round(y);
 			if (pickOn && xi >= 0 && yi >= 0 && xi < cols && yi < rows) lastPick.id[yi * cols + xi] = v;
 		};
+		const ovBias = opts.dress?.bow === 'drawn' ? 0.45 * Math.max(0, cy) : 0;
 		for (const ov of decos.overlays) {
 			if (ov.kind === 'text') {
 				if (!ov.text) continue;
@@ -1158,7 +1176,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 				for (let k = 0; k < L; k++) {
 					const ch = ov.text[k];
 					if (ch === ' ') continue;
-					plot(grid, Z, cols, rows, x0 + k, yRow, pr.depth + 0.02, ch, ov.color, 'flower');
+					plot(grid, Z, cols, rows, x0 + k, yRow, pr.depth + 0.02 + ovBias, ch, ov.color, 'flower');
 					mark(x0 + k, yRow, DECO_SID + ov.index);
 				}
 			} else {
@@ -1168,7 +1186,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 					if (!pr) continue;
 					const tw = 0.5 + 0.5 * Math.sin(time * 4.2 + k * 1.7);
 					const ch = tw > 0.8 ? '*' : tw > 0.4 ? '+' : '.';
-					plot(grid, Z, cols, rows, pr.cx, pr.cy, pr.depth + 0.03, ch, shadeHex(ov.color, 0.75 + 0.35 * tw), 'sparkle');
+					plot(grid, Z, cols, rows, pr.cx, pr.cy, pr.depth + 0.03 + ovBias, ch, shadeHex(ov.color, 0.75 + 0.35 * tw), 'sparkle');
 				}
 			}
 		}
@@ -1220,6 +1238,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		grid,
 		heads,
 		decoHeads,
+		selBox: sc1 >= sc0 ? { c0: sc0, r0: sr0, c1: sc1 + 1, r1: sr1 + 1 } : undefined,
 		cellWorld: 1 / Math.max(1e-3, scale * (CAM_FOCAL / camZ)),
 		tips: scene.flowers.map((f) => ({ x: f.base.x, y: f.base.y, z: f.base.z })),
 		plan,

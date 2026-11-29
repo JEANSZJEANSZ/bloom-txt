@@ -2,11 +2,14 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
-	import { DEFAULT_MUSIC, playSong, prefetchTune, unlockAudio, type SongHandle } from '../lib/music';
+	import { DEFAULT_MUSIC, TUNES, YOUTUBE_FALLBACK, playSong, prefetchTune, unlockAudio, type SongHandle } from '../lib/music';
+	import type { YtClipHandle } from '../lib/ytPlayer';
+	import YtDeck from './YtDeck.svelte';
+	import VideoSave from './VideoSave.svelte';
 	import { DEFAULT_RIBBON } from '../lib/ribbon';
 	import { decodeGift } from '../lib/share';
 	import { PETAL } from '../lib/palette';
-	import { sfx, type Sfx } from '../lib/sfx';
+	import { sfx, unlockSfx, type Sfx } from '../lib/sfx';
 	import { envelopeArt } from '../lib/envelopeArt';
 	import { createFx, type FxHandle, type Target } from '../lib/giftFx';
 	import { createField, type FieldHandle } from '../lib/glyphField';
@@ -40,7 +43,14 @@
 	const flowers = $derived(gift?.flowers ?? []);
 	const letter = $derived(gift?.letter);
 	const music = $derived(gift?.music ?? DEFAULT_MUSIC);
-	const tuneId = $derived(music.kind === 'tune' ? music.id : null);
+	const yt = $derived(music.kind === 'youtube' ? music : null);
+	/** The built-in song to play: the chosen one, or Soft piano when a YouTube clip can't play. */
+	let ytFailed = $state(false);
+	const tuneId = $derived(music.kind === 'tune' ? music.id : yt && ytFailed ? YOUTUBE_FALLBACK : null);
+	const hasSong = $derived(!!tuneId || !!yt);
+	const songName = $derived(tuneId ? TUNES[tuneId].name : 'Your song');
+	const songGlyph = $derived(tuneId ? TUNES[tuneId].glyph : '▶');
+	let ytHandle = $state<YtClipHandle | null>(null);
 	const ribbon = $derived(gift?.ribbon ?? DEFAULT_RIBBON);
 	const dress = $derived(gift?.dress);
 	const toName = $derived(letter?.to?.trim() ?? '');
@@ -54,6 +64,7 @@
 	let letterSec: HTMLElement | undefined = $state();
 	let keepSec: HTMLElement | undefined = $state();
 	let stageSec: HTMLElement | undefined = $state();
+	let topBar: HTMLElement | undefined = $state();
 	let stage = $state<GiftStageHandle | undefined>(undefined);
 	let paper = $state<FloatLetterHandle | undefined>(undefined);
 	let fx: FxHandle | null = null;
@@ -117,7 +128,37 @@
 	function ping(kind: Sfx, pitch = 1) {
 		if (!muted) sfx(kind, pitch);
 	}
+	/**
+	 * Letter landing blips: a quiet 8-bit pitter-patter. Throttled so hundreds
+	 * of landing characters stay gentle, with a soft pentatonic random walk.
+	 */
+	let lastBlip = 0;
+	let blipStep = 0.4;
+	function landBlip(_i: number, ch: string) {
+		if (muted || fast || reduced || ch.trim() === '') return;
+		const t = performance.now();
+		if (t - lastBlip < 85) return;
+		if (t - lastBlip < 160 && Math.random() < 0.45) return;
+		lastBlip = t;
+		blipStep = Math.max(0, Math.min(0.99, blipStep + (Math.random() - 0.5) * 0.36));
+		sfx('blip', blipStep);
+	}
+	let musicStarted = false;
 	function startMusic() {
+		musicStarted = true;
+		if (yt && !ytFailed) {
+			if (song || !ytHandle) return;
+			unlockAudio();
+			const h = ytHandle;
+			// Inside the tap: iOS allows sound only from a gesture.
+			h.play();
+			h.setMuted(muted);
+			song = h;
+			h.loaded.then((ok) => {
+				if (!ok) ytFallback();
+			});
+			return;
+		}
 		if (!tuneId || song) return;
 		unlockAudio();
 		const s = playSong(tuneId, { fadeIn: 2.4, volume: 0.75 });
@@ -126,6 +167,18 @@
 		s.ready.then((ok) => {
 			if (!ok) songFailed = true;
 		});
+	}
+	/** The video is gone or refuses embedding: play Soft piano and say so quietly. */
+	function ytFallback() {
+		if (ytFailed) return;
+		ytFailed = true;
+		if (song && song === ytHandle) song = null;
+		ytHandle?.stop(0);
+		prefetchTune(YOUTUBE_FALLBACK).catch(() => (songFailed = true));
+		if (musicStarted) startMusic();
+	}
+	function ytError(code: number) {
+		if (code === 2 || code === 5 || code === 100 || code === 101 || code === 150 || code === 153 || code === -1) ytFallback();
 	}
 	function toggleMute() {
 		if (!song) {
@@ -160,12 +213,35 @@
 		return [...out, '#ff5b2e', '#d7ff3d', '#f1e9dc'];
 	}
 
+	/**
+	 * Bring a chapter into view: centred in the space under the top bar, or
+	 * top-aligned when it is taller than that. Smooth unless reduced motion.
+	 * Resolves once the scroll should have landed.
+	 */
+	async function centerOn(el: HTMLElement | undefined, settle = 650, onlyIfHidden = false) {
+		if (!el || typeof window === 'undefined') return;
+		const r = el.getBoundingClientRect();
+		const bar = topBar?.getBoundingClientRect().height ?? 0;
+		const vh = window.visualViewport?.height ?? innerHeight;
+		const avail = vh - bar;
+		const pad = 10;
+		const want = r.height + pad * 2 <= avail ? bar + (avail - r.height) / 2 : bar + pad;
+		const dy = r.top - want;
+		if (Math.abs(dy) < 6) return;
+		if (onlyIfHidden && r.top >= bar && r.bottom <= vh) return;
+		const instant = reduced || fast;
+		window.scrollTo({ top: Math.max(0, scrollY + dy), behavior: instant ? 'auto' : 'smooth' });
+		if (!instant) await sleep(settle);
+	}
+
 	async function assembleBouquet(from: 'swirl' | 'field') {
 		if (!stage || !fx) return;
 		stage.hold(true);
 		stage.setYaw(0.35);
 		stage.setGrowth(G0);
 		await tick();
+		// The bloom happens in the bouquet panel: make sure it is on screen.
+		await centerOn(stageSec, 450);
 		fx.setAnchor('stage', () => stage?.rect() ?? null);
 		if (!fast && !reduced && flowers.length) {
 			fx.setAttractor(stageCenter);
@@ -193,6 +269,7 @@
 	async function bloomOpen() {
 		if (!stage) return;
 		phase = 'bloom';
+		await centerOn(stageSec, 350);
 		await stage.grow(1, fast ? 0 : 3.6);
 		const snap = stage.snapshot(1);
 		bloomSources = (snap?.targets ?? []).filter((t) => !/[|/\\]/.test(t.ch));
@@ -209,18 +286,16 @@
 		field?.setIntensity(0.32);
 		await tick();
 		await sleep(80);
-		const stacked = innerWidth < 1000;
-		if (stacked && letterSec && !fast) {
-			letterSec.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
-			await sleep(750);
-		}
+		await centerOn(letterSec, 700, innerWidth >= 1000);
 		const dearP = paper?.revealDear();
 		if (fast || reduced) paper?.showAll();
 		await sleep(400);
 		const m = paper?.measure();
 		if (m && m.chars.length && fx && !reduced) {
 			fx.setAnchor('letter', () => paper?.anchor() ?? null);
-			await fx.letter(m.chars, { anchor: 'letter', font: m.font, color: m.color, sources: bouquetSource, instant: fast || reduced });
+			await fx.letter(m.chars, { anchor: 'letter', font: m.font, color: m.color, sources: bouquetSource, instant: fast || reduced, onland: landBlip });
+			// Final lock: whatever moved during the flight, every glyph ends on its spot.
+			relayoutLetter();
 		}
 		await dearP;
 		if (fast || reduced) paper?.showAll();
@@ -255,6 +330,7 @@
 
 	async function open() {
 		if (phase !== 'gate' || !fx) return;
+		unlockSfx();
 		startMusic();
 		phase = 'opening';
 		if (reduced) {
@@ -328,7 +404,7 @@
 	}
 	async function savePng() {
 		if (!gift || !stage) return;
-		await downloadPng(stage.getGrid(), gift.letter.note, 'bloom.txt.png', { plain: styleOf(gift.style) === 'retro' });
+		await downloadPng(stage.getGrid(), gift.letter.note, 'bloom.txt.png', { plain: styleOf(gift.style) === 'retro', bg: gift.bg ?? undefined });
 		status = 'Saved a PNG of the bouquet.';
 	}
 	function jump(el: HTMLElement | undefined) {
@@ -447,7 +523,7 @@
 			<a href="#/" class="cta">✎ Make a bouquet →</a>
 		</section>
 	{:else}
-		<header class="top" class:show={barShown && gateGone}>
+		<header class="top" class:on={barShown && gateGone} bind:this={topBar}>
 			<a class="mark" href="#/" aria-label="Bloom.txt home">BLOOM<span>.TXT</span></a>
 			<nav class="chapters" aria-label="Chapters">
 				{#each chapters as c, i (c.n)}
@@ -456,8 +532,8 @@
 					</button>
 				{/each}
 			</nav>
-			{#if tuneId}
-				<GiftPlayer id={tuneId} {song} {muted} failed={songFailed} ontoggle={toggleMute} />
+			{#if hasSong}
+				<GiftPlayer name={songName} glyph={songGlyph} {song} {muted} failed={songFailed} ontoggle={toggleMute} />
 			{:else}
 				<span></span>
 			{/if}
@@ -490,6 +566,10 @@
 				{/if}
 			</div>
 
+			{#if yt}
+				<YtDeck id={yt.id} start={yt.start} end={yt.end} bind:handle={ytHandle} {muted} failed={ytFailed} live={gateGone} ontoggle={toggleMute} onerror={ytError} />
+			{/if}
+
 			<section class="keep" class:shown={keepShown} bind:this={keepSec} aria-label="Keep it">
 				<p class="kick"><span>04</span> keep it</p>
 				<div class="actions">
@@ -499,6 +579,7 @@
 					<a href="#/" class="cta">✎ Make one back →</a>
 				</div>
 				{#if status}<p class="status" role="status">{status}</p>{/if}
+				<VideoSave {gift} />
 				<p class="fine">Grown in Bloom.txt · the whole gift lives in this link</p>
 			</section>
 		</main>
@@ -527,7 +608,7 @@
 				<button type="button" class="seal-cta" onclick={open}>✿ Break the seal</button>
 				<p class="hint">
 					{#if fromName}from <b>{fromName}</b> · {/if}tap the seal{#if !reduced} or press space{/if}
-					{#if tuneId}<br /><span class="snd">♪ sound on — a song came with it</span>{/if}
+					{#if hasSong}<br /><span class="snd">♪ sound on — a song came with it</span>{/if}
 				</p>
 			</section>
 		{/if}
@@ -717,7 +798,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.8rem;
-		padding: 0.6rem 0.9rem;
+		padding: max(0.6rem, env(safe-area-inset-top)) max(0.9rem, env(safe-area-inset-right)) 0.6rem max(0.9rem, env(safe-area-inset-left));
 		opacity: 0;
 		transform: translateY(-6px);
 		transition:
@@ -726,7 +807,7 @@
 		pointer-events: none;
 		background: linear-gradient(180deg, rgba(14, 12, 11, 0.85), rgba(14, 12, 11, 0));
 	}
-	.top.show {
+	.top.on {
 		opacity: 1;
 		transform: none;
 		pointer-events: auto;
@@ -925,8 +1006,10 @@
 	}
 	.skip {
 		position: fixed;
-		right: 1rem;
-		bottom: 1rem;
+		right: max(1rem, env(safe-area-inset-right));
+		bottom: max(1rem, env(safe-area-inset-bottom));
+		min-height: 44px;
+		min-width: 64px;
 		z-index: 26;
 		font-family: var(--mono);
 		font-size: 0.7rem;

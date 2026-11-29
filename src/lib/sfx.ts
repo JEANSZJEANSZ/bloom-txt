@@ -2,7 +2,7 @@
  * Tiny WebAudio sound kit for the studio. Everything is synthesised (no
  * assets), quiet, and silent until the first user gesture. Mute persists.
  */
-export type Sfx = 'pop' | 'pluck' | 'whoosh' | 'chime' | 'tick' | 'thud';
+export type Sfx = 'pop' | 'pluck' | 'whoosh' | 'chime' | 'tick' | 'thud' | 'blip';
 
 const MUTE_KEY = 'bloom-txt:mute';
 let ctx: AudioContext | null = null;
@@ -99,6 +99,28 @@ function noise(a: { ctx: AudioContext; out: GainNode }, dur: number, vol: number
 	src.start(t);
 }
 
+/**
+ * Create / resume the audio context inside a user gesture (iOS Safari only
+ * lets audio start from a tap). Safe to call repeatedly.
+ */
+export function unlockSfx(): void {
+	const a = audio();
+	if (!a) return;
+	try {
+		// A silent one-sample buffer fully unlocks older iOS WebKit.
+		const b = a.ctx.createBuffer(1, 1, a.ctx.sampleRate);
+		const src = a.ctx.createBufferSource();
+		src.buffer = b;
+		src.connect(a.out);
+		src.start(0);
+	} catch {
+		/* ignore */
+	}
+}
+
+/** Pentatonic steps for the 8-bit letter blips (semitones over E5). */
+const BLIP_STEPS = [0, 2, 4, 7, 9, 12, 14];
+
 /** Play a studio sound (no-op when muted or audio is unavailable). */
 export function sfx(kind: Sfx, pitch = 1): void {
 	if (muted) return;
@@ -124,5 +146,14 @@ export function sfx(kind: Sfx, pitch = 1): void {
 		case 'thud':
 			tone(a, 'sine', 180, 60, 0.18, 0.4);
 			break;
+		case 'blip': {
+			// A tiny 8-bit tick: square + triangle an octave down, very quiet.
+			// `pitch` picks a pentatonic step (0–1), so runs sound like a tune.
+			const step = BLIP_STEPS[Math.max(0, Math.min(BLIP_STEPS.length - 1, Math.floor(pitch * BLIP_STEPS.length)))];
+			const f = 659.25 * Math.pow(2, step / 12);
+			tone(a, 'square', f, f * 1.015, 0.045, 0.03);
+			tone(a, 'triangle', f / 2, f / 2, 0.07, 0.035);
+			break;
+		}
 	}
 }

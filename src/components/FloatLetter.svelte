@@ -92,17 +92,25 @@
 
 	let ro: ResizeObserver | undefined;
 	let lastW = 0;
+	let lastH = 0;
+	// Keep the floating glyphs locked to the real text: re-measure whenever the
+	// text box changes size (reflow, rotation) or a web font finishes loading.
+	const onFonts = () => onrelayout?.();
 	onMount(() => {
 		ro = new ResizeObserver(() => {
 			const w = inkEl?.clientWidth ?? 0;
-			if (w !== lastW) {
+			const h = inkEl?.clientHeight ?? 0;
+			if (w !== lastW || h !== lastH) {
 				lastW = w;
+				lastH = h;
 				onrelayout?.();
 			}
 		});
 		if (inkEl) ro.observe(inkEl);
+		document.fonts?.addEventListener?.('loadingdone', onFonts);
 	});
 	onDestroy(() => {
+		document.fonts?.removeEventListener?.('loadingdone', onFonts);
 		cancelAnimationFrame(raf);
 		for (const r of [...pending]) r();
 		ro?.disconnect();

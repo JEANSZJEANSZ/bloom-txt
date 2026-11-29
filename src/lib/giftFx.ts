@@ -400,9 +400,10 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 
 	function letter(
 		chars: LetterChar[],
-		o: { anchor: string; font: string; color: string; sources: () => Source; spread?: number; instant?: boolean },
+		o: { anchor: string; font: string; color: string; sources: () => Source; spread?: number; instant?: boolean; onland?: (i: number, ch: string) => void },
 	): Promise<void> {
 		letterFont = o.font;
+		onLand = o.onland ?? null;
 		letterColor = hexRgb(o.color);
 		const n = chars.length;
 		const spread = o.spread ?? Math.min(3.6, Math.max(1.4, n * 0.016));
@@ -438,14 +439,26 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 		});
 	}
 	let letterSources: (() => Source) | null = null;
+	let onLand: ((i: number, ch: string) => void) | null = null;
 
 	/** New layout positions for the same characters (resize / font load). */
 	function relayoutLetter(chars: LetterChar[]) {
-		if (chars.length !== letters.length) return false;
+		if (!letters.length) return false;
+		if (chars.length !== letters.length) {
+			// The text reflowed into a different set of glyph boxes: snap every
+			// character straight to its new home rather than keep stale spots.
+			const tmpl = letters[0];
+			letters = chars.map((c, i) => ({ ...tmpl, tx: c.x, ty: c.y, ch: c.ch, i, launched: true, done: true }));
+			checkDone();
+			wake();
+			return true;
+		}
 		for (let i = 0; i < chars.length; i++) {
 			letters[i].tx = chars[i].x;
 			letters[i].ty = chars[i].y;
+			letters[i].ch = chars[i].ch;
 		}
+		wake();
 		return true;
 	}
 
@@ -760,7 +773,10 @@ export function createFx(canvas: HTMLCanvasElement, opts: { reduced?: boolean; l
 				ctx.fillStyle = style;
 				lastStyle = style;
 				ctx.fillText(u < 0.7 ? l.scr : l.ch, x, y);
-				if (u >= 1) l.done = true;
+				if (u >= 1) {
+					l.done = true;
+					onLand?.(l.i, l.ch);
+				}
 				continue;
 			}
 			let x = tx;

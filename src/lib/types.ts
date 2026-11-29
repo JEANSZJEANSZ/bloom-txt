@@ -144,7 +144,7 @@ export type GiftPayload = {
 	d?: number;
 	/** Bow / ribbon colour; omit for the classic pink. */
 	b?: string;
-	/** Music: a built-in song id. Old `yt:VIDEOID[@s]` values map to a built-in song. Omit for silence. */
+	/** Music: a built-in song id, or `yt:VIDEOID@start-end` (older `yt:VIDEOID[@start]` still decode). Omit for silence. */
 	mu?: string;
 	/** Stage background colour (hex, no '#'); omit for the classic night. */
 	bg?: string;

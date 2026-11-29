@@ -115,14 +115,37 @@
 		};
 	}
 
+	let sizeInKey = '';
 	function size() {
 		if (!canvas || !host) return false;
 		const next = gridForDetail(detail, window.innerWidth, window.innerHeight, look);
 		const hostW = Math.max(160, host.clientWidth);
-		// keep the whole stage within ~78% of the viewport height
-		const aspect = (next.cols * 0.6) / (next.rows * 1.05);
-		const maxW = Math.max(220, window.innerHeight * 0.78 * aspect + 24);
-		const cssW = Math.round(Math.min(hostW, maxW));
+		// Keep the whole panel (title bar + canvas + caption, ~70px of chrome)
+		// on screen under the fixed top bar (~60px), so the bloom is never cut
+		// off — phones in landscape too.
+		const vh = window.visualViewport?.height ?? window.innerHeight;
+		const inKey = `${hostW}|${vh}|${window.innerWidth}x${window.innerHeight}|${detail}|${look}|${note}`;
+		if (inKey === sizeInKey && metrics) return true;
+		sizeInKey = inKey;
+		const maxCanvasH = Math.max(vh * 0.45, Math.min(vh * 0.78, vh - 164));
+		const ctx0 = canvas.getContext('2d');
+		if (!ctx0) return false;
+		// Glyphs have a 3.5px floor: on a small panel use fewer, larger cells.
+		const fitCols = (w: number) => {
+			const fit = (w - 24) / (next.cols * 3.5 * 0.6);
+			if (fit < 1) {
+				next.rows = Math.max(18, Math.floor(next.rows * fit));
+				next.cols = Math.max(40, Math.floor(next.cols * fit));
+			}
+		};
+		let cssW = Math.round(hostW);
+		fitCols(cssW);
+		let m = measureGrid(ctx0, next.cols, next.rows, cssW, note);
+		for (let k = 0; k < 3 && m.height > maxCanvasH; k++) {
+			cssW = Math.max(110, Math.floor(cssW * (maxCanvasH / m.height)));
+			fitCols(cssW);
+			m = measureGrid(ctx0, next.cols, next.rows, cssW, note);
+		}
 		const key = `${cssW}|${next.cols}x${next.rows}|${look}|${note}`;
 		if (key === sizedKey && metrics) return true;
 		sizedKey = key;
@@ -239,7 +262,7 @@
 				for (let c = 0; c < row.length; c++) {
 					const cell = row[c];
 					if (!cell || cell.ch === ' ') continue;
-					targets.push({ x: padX + c * charW + charW / 2, y: padY + r * lineHeight + lineHeight / 2, ch: cell.ch, color: cell.color });
+					targets.push({ x: padX + c * charW + charW / 2, y: padY + r * lineHeight + lineHeight / 2, ch: cell.ch, color: tone.ink.css(cell.color) });
 				}
 			}
 			return { targets, size: fontSize };
@@ -502,6 +525,7 @@
 	canvas {
 		display: block;
 		max-width: 100%;
+		margin: 0 auto;
 	}
 	figcaption {
 		font-family: var(--mono);

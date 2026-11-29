@@ -51,6 +51,8 @@ export type Group = {
 	attach: number;
 	/** Surface id for the per-cell resolve / picking (default 1000 + kind). */
 	sid?: number;
+	/** Depth bias toward the viewer while it faces the camera (a bow on the front). */
+	front?: number;
 };
 
 export type Scene3 = {
@@ -588,32 +590,11 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			const nz = rq * Math.cos(a);
 			g.push(nx * kr, tie.y + yq * kr, R + 0.016 + nz * kr, nx, yq, nz, TAIL_HI, 1);
 		}
-		// A hand-drawn bow: the sketch becomes a puffy ribbon sheet on the knot.
-		if (bowStyle === 'drawn' && dress.drawn) {
-			const d = dress.drawn;
-			const n = d.strokes.length;
-			const strokes = d.mirror ? [...d.strokes, ...d.strokes.map((st) => st.map((v, i) => (i % 2 ? v : PAD_MAX - v)))] : d.strokes;
-			const mk = sketchMask(0, strokes);
-			const W = 0.13;
-			const step = Math.max(0.02, (sp * 1.05) / W);
-			const inkRgb = d.ink.map(hexToInt);
-			for (let y = -1; y <= 1; y += step) {
-				for (let x = -1; x <= 1; x += step) {
-					const v = sketchMaskAt(mk, x, y);
-					if (!v) continue;
-					const e = step * 1.2;
-					const edge = !(sketchMaskAt(mk, x + e, y) && sketchMaskAt(mk, x - e, y) && sketchMaskAt(mk, x, y + e) && sketchMaskAt(mk, x, y - e));
-					const r2 = x * x + y * y;
-					const puff = 0.024 * Math.max(0, 1 - r2);
-					const nx = (0.048 * x) / W;
-					const ny = (-0.048 * y) / W;
-					const nl = Math.hypot(nx, ny, 1);
-					const rgb = inkRgb[(v - 1) % n] ?? RIBBON_MID;
-					g.push(x * W, tie.y - y * W, R + 0.02 + puff, nx / nl, ny / nl, 1 / nl, edge ? scaleRgb(rgb, 0.72) : rgb, 1);
-				}
-			}
-		}
 		groups.push(g.done(KIND_RIBBON, -3, tie));
+		if (bowStyle === 'drawn' && dress.drawn) {
+			const gb = drawnBowGroup(dress.drawn, tie, R, sp);
+			if (gb) groups.push(gb);
+		}
 	}
 
 	// Wrapping paper: a cone pinched at the tie, open at the front.
@@ -703,3 +684,89 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 	return { flowers: insts, groups, stems, seed, bounds, headBounds, tie, dome: { c: domeC, rh: Rh, rv: Rv, low: domeLow }, band: R };
 }
 
+
+/** Half-size of the bow pad in world units: the pad spans ±BOW_W around the knot. */
+export const BOW_W = 0.26;
+/** Surface id of a hand-drawn bow (its own surface, so it never blends with the band). */
+export const SID_DRAWN_BOW = 1900;
+
+/**
+ * A hand-drawn bow as a puffy pillow: the filled sketch is inflated by its
+ * distance to the outline (a rounded cushion that is thick in the middle and
+ * thin at the rim), with a flatter back face so it has body edge-on. It sits
+ * on the front of the tie and carries a depth bias so the base leaves that
+ * arch out in front of the knot can't swallow it.
+ */
+export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: boolean }, tie: V3, R: number, sp: number): Group | null {
+	const n = d.strokes.length;
+	if (!n) return null;
+	const strokes = d.mirror ? [...d.strokes, ...d.strokes.map((st) => st.map((v, i) => (i % 2 ? v : PAD_MAX - v)))] : d.strokes;
+	const mk = sketchMask(0, strokes);
+	const W = BOW_W;
+	const G = Math.max(24, Math.min(120, Math.ceil((2 * W) / (sp * 0.95))));
+	const step = 2 / G;
+	const N = G + 1;
+	const val = new Int16Array(N * N);
+	let any = 0;
+	for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+		const v = sketchMaskAt(mk, -1 + i * step, -1 + j * step);
+		val[j * N + i] = v;
+		if (v) any++;
+	}
+	if (!any) return null;
+	// Chamfer distance (in samples) from each inked sample to the outline.
+	const BIG = 1e4;
+	const dist = new Float32Array(N * N);
+	for (let k = 0; k < N * N; k++) dist[k] = val[k] ? BIG : 0;
+	const at = (i: number, j: number) => (i < 0 || j < 0 || i >= N || j >= N ? 0 : dist[j * N + i]);
+	for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+		const k = j * N + i;
+		if (!dist[k]) continue;
+		dist[k] = Math.min(dist[k], at(i - 1, j) + 1, at(i, j - 1) + 1, at(i - 1, j - 1) + 1.414, at(i + 1, j - 1) + 1.414);
+	}
+	for (let j = N - 1; j >= 0; j--) for (let i = N - 1; i >= 0; i--) {
+		const k = j * N + i;
+		if (!dist[k]) continue;
+		dist[k] = Math.min(dist[k], at(i + 1, j) + 1, at(i, j + 1) + 1, at(i + 1, j + 1) + 1.414, at(i - 1, j + 1) + 1.414);
+	}
+	let dmax = 0;
+	for (let k = 0; k < N * N; k++) if (dist[k] > dmax) dmax = dist[k];
+	// Cushion profile: rises over the outer band, flat-ish on top.
+	const band = Math.max(1.5, Math.min(dmax, 0.09 / (step * W)));
+	const thick = Math.min(0.055, band * step * W * 0.9);
+	const hgt = new Float32Array(N * N);
+	for (let k = 0; k < N * N; k++) {
+		if (!val[k]) continue;
+		const t = Math.min(1, (dist[k] - 0.5) / band);
+		const u = 1 - Math.max(0, t);
+		hgt[k] = thick * Math.sqrt(Math.max(0, 1 - u * u));
+	}
+	const H = (i: number, j: number) => (i < 0 || j < 0 || i >= N || j >= N ? 0 : hgt[j * N + i]);
+	const inkRgb = d.ink.map(hexToInt);
+	const z0 = R + 0.03;
+	const g = new GroupBuilder();
+	const h2 = 2 * step * W;
+	for (let j = 0; j < N; j++) {
+		for (let i = 0; i < N; i++) {
+			const k = j * N + i;
+			const v = val[k];
+			if (!v) continue;
+			const x = (-1 + i * step) * W;
+			const y = tie.y - (-1 + j * step) * W;
+			// Height gradient → normal (pad y runs down, world y up).
+			const gx = (H(i + 1, j) - H(i - 1, j)) / h2;
+			const gy = -(H(i, j + 1) - H(i, j - 1)) / h2;
+			const nl = Math.hypot(gx, gy, 1);
+			const base = inkRgb[(v - 1) % n] ?? 0xff8ad4;
+			const rim = dist[k] <= 1.01;
+			const rgb = rim ? scaleRgb(base, 0.62) : base;
+			g.push(x, y, z0 + hgt[k], -gx / nl, -gy / nl, 1 / nl, rgb, 1);
+			// Back face, a little flatter; rim samples close the side wall.
+			g.push(x, y, z0 - hgt[k] * 0.45, -gx / nl, -gy / nl, -1 / nl, scaleRgb(base, 0.7), 1);
+		}
+	}
+	const grp = g.done(KIND_RIBBON, -3, tie);
+	grp.sid = SID_DRAWN_BOW;
+	grp.front = 0.35;
+	return grp;
+}

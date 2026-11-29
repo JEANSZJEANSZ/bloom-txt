@@ -693,7 +693,7 @@
 	async function savePng() {
 		const grid = stage?.getGrid();
 		if (!grid) return;
-		await downloadPng(grid, letter.note, 'bloom.txt.png', { plain: styleOf(style) === 'retro' });
+		await downloadPng(grid, letter.note, 'bloom.txt.png', { plain: styleOf(style) === 'retro', bg: bgOf(bg) });
 		flash('Saved a PNG of the bouquet.');
 	}
 
@@ -1404,8 +1404,7 @@
 		pointer-events: auto;
 		position: absolute;
 		left: 0;
-		bottom: 1.6rem;
-		transform: translateX(-50%);
+		top: 0;
 		background: var(--s-paper);
 		border: 2px solid var(--s-ink);
 		box-shadow: 4px 4px 0 var(--s-acid);
@@ -1414,15 +1413,6 @@
 		gap: 0.35rem;
 		white-space: nowrap;
 		animation: pop 0.22s var(--ease-out);
-	}
-	.inspector:global([data-flip='1']) .card {
-		bottom: auto;
-		top: 1.6rem;
-	}
-	.inspector:global([data-flip='1']) .card::after {
-		bottom: auto;
-		top: -0.55rem;
-		transform: translateX(-50%) rotate(225deg);
 	}
 	.tagtext {
 		font-family: var(--mono);
@@ -1433,17 +1423,45 @@
 		padding: 0.25rem 0.4rem;
 		width: 11rem;
 	}
+	/* Pointer toward the item: the card sits beside it (see cardPlace.ts). */
 	.card::after {
 		content: '';
 		position: absolute;
-		left: 50%;
-		bottom: -0.55rem;
 		width: 0.9rem;
 		height: 0.9rem;
 		background: var(--s-paper);
 		border-right: 2px solid var(--s-ink);
 		border-bottom: 2px solid var(--s-ink);
+	}
+	.inspector:global([data-side='right']) .card::after {
+		left: -0.55rem;
+		top: var(--arrow, 50%);
+		transform: translateY(-50%) rotate(135deg);
+	}
+	.inspector:global([data-side='left']) .card::after {
+		right: -0.55rem;
+		top: var(--arrow, 50%);
+		transform: translateY(-50%) rotate(-45deg);
+	}
+	.inspector:global([data-side='above']) .card::after {
+		bottom: -0.55rem;
+		left: var(--arrow, 50%);
 		transform: translateX(-50%) rotate(45deg);
+	}
+	.inspector:global([data-side='below']) .card::after {
+		top: -0.55rem;
+		left: var(--arrow, 50%);
+		transform: translateX(-50%) rotate(225deg);
+	}
+	.inspector:global([data-side^='dock']) .card::after {
+		display: none;
+	}
+	/* Phones: a compact docked strip. */
+	.inspector:global([data-side^='dock']) .card {
+		max-width: calc(100vw - 1rem);
+		padding: 0.35rem 0.45rem;
+		gap: 0.25rem;
+		box-shadow: 3px 3px 0 var(--s-acid);
 	}
 	.iname {
 		margin: 0;
@@ -1907,7 +1925,7 @@
 	@keyframes cardpop {
 		from {
 			opacity: 0;
-			transform: translateX(-50%) translateY(6px) scale(0.94);
+			transform: translateY(6px) scale(0.94);
 		}
 	}
 	.toast {
@@ -1948,6 +1966,8 @@
 		}
 		.tools {
 			margin-left: auto;
+			flex: 1 1 auto;
+			min-width: 0;
 			flex-wrap: wrap;
 			justify-content: flex-end;
 		}
@@ -2008,12 +2028,35 @@
 		.drop-hint {
 			inset: 6.4rem 0.6rem 0.6rem;
 		}
-		.inspector .card {
-			bottom: 1.2rem;
+	}
+	/* Touch: every control at least 44px (Apple / WCAG target size). */
+	@media (pointer: coarse) {
+		.tools button {
+			min-width: 44px;
+			height: 44px;
 		}
-		.inspector:global([data-flip='1']) .card {
-			bottom: auto;
-			top: 1.2rem;
+		.irow {
+			flex-wrap: wrap;
+			gap: 0.25rem;
+		}
+		.irow button {
+			min-width: 44px;
+			height: 44px;
+		}
+		.irow.dots button {
+			width: 30px;
+			height: 30px;
+			min-width: 0;
+			position: relative;
+		}
+		.irow.dots button::before {
+			content: '';
+			position: absolute;
+			inset: -7px;
+		}
+		.irow.dots {
+			gap: 0.55rem;
+			padding: 0.3rem 0.2rem;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

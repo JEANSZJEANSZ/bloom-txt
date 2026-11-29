@@ -65,6 +65,7 @@ export type RenderOptions = {
 export type RenderResult = {
 	grid: Grid;
 	heads: { cx: number; cy: number; depth: number }[];
+	selBox?: { c0: number; r0: number; c1: number; r1: number };
 	/** Hand-offset world units per grid column (sprites move 2.2× the hand offset). */
 	cellWorld: number;
 	tips: { x: number; y: number; z: number }[];
@@ -538,6 +539,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const fill = opts.fill ?? (opts.focus ? 0 : cols < 80 ? 44 : 68);
 	const scene = sceneFor(flowers, fill, ribbonOf(opts.ribbon));
 	const selected = opts.selected ?? -1;
+	const sb = { c0: Infinity, r0: Infinity, c1: -Infinity, r1: -Infinity };
 	const plan = planBloom(flowers);
 	const total = totalTicksFor(flowers);
 	const growth = opts.complete ? 1 : opts.growth;
@@ -644,6 +646,12 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const kind = v.p.kind === 'petal' ? 'sparkle' : v.p.kind;
 		const useFat = kind === 'flower' || kind === 'leaf' ? fat : 1;
 		plot(grid, depths, cols, rows, pr.cx, pr.cy, pr.depth, ch, color, kind, useFat);
+		if (isSel) {
+			if (pr.cx - useFat < sb.c0) sb.c0 = pr.cx - useFat;
+			if (pr.cx + useFat + 1 > sb.c1) sb.c1 = pr.cx + useFat + 1;
+			if (pr.cy - 1 < sb.r0) sb.r0 = pr.cy - 1;
+			if (pr.cy + 1 > sb.r1) sb.r1 = pr.cy + 1;
+		}
 		if (kind === 'stem') {
 			const prev = lastStem.get(v.p.stemId);
 			if (prev && Math.hypot(pr.cx - prev.cx, pr.cy - prev.cy) > 1.4) {
@@ -721,6 +729,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	return {
 		grid,
 		heads,
+		selBox: sb.c1 > sb.c0 ? { c0: Math.max(0, Math.floor(sb.c0)), r0: Math.max(0, Math.floor(sb.r0)), c1: Math.min(cols, Math.ceil(sb.c1)), r1: Math.min(rows, Math.ceil(sb.r1)) } : undefined,
 		cellWorld: 1 / Math.max(1e-3, cam.scale * (CAM_FOCAL / cam.camZ) * 2.2),
 		tips: scene.tips.map((t) => ({ x: t.x, y: t.y, z: t.z })),
 		plan,

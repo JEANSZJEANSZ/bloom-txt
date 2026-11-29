@@ -5,6 +5,7 @@
 	import { hslHex, hexHsl } from '../lib/backdrop';
 	import { drawGridFast, measureGrid, stageBg, waitForFonts } from '../lib/draw';
 	import { renderBouquet } from '../lib/render';
+	import { BOW_W, densityFor } from '../lib/bouquet3d';
 	import type { RibbonId } from '../lib/ribbon';
 	import { sfx } from '../lib/sfx';
 	import type { Placement } from '../lib/types';
@@ -115,10 +116,12 @@
 		ctx.fillStyle = 'rgba(241,233,220,0.16)';
 		for (let y = 3.5; y < PAD_MAX; y += 4) for (let x = 3.5; x < PAD_MAX; x += 4) ctx.fillRect(x - 0.15, y - 0.15, 0.3, 0.3);
 		// The stems and ribbon band, for scale.
+		// Same scale as the 3D bow: the pad spans ±BOW_W around the knot.
+		const u = mid / BOW_W;
 		ctx.fillStyle = 'rgba(70,212,100,0.25)';
-		ctx.fillRect(mid - 4, 0, 8, PAD_MAX);
+		ctx.fillRect(mid - 0.05 * u, 0, 0.1 * u, PAD_MAX);
 		ctx.fillStyle = 'rgba(241,233,220,0.18)';
-		ctx.fillRect(mid - 12, mid - 3, 24, 6);
+		ctx.fillRect(mid - 0.06 * u, mid - 0.025 * u, 0.12 * u, 0.05 * u);
 		if (mirror) {
 			ctx.strokeStyle = 'rgba(215,255,61,0.4)';
 			ctx.lineWidth = 0.2;
@@ -234,7 +237,7 @@
 		if (ts - lastTs < 40) return;
 		const dt = lastTs ? Math.min(0.1, (ts - lastTs) / 1000) : 0.04;
 		lastTs = ts;
-		yaw = Math.sin(ts / 1400) * 0.7;
+		yaw = Math.sin(ts / 1400) * 0.45;
 		void dt;
 		const c = view;
 		if (!c) return;
@@ -242,6 +245,8 @@
 		if (!ctx) return;
 		const cols = 90;
 		const rows = 46;
+		// Framed on the knot: the bow fills most of the frame, stems run through it.
+		const PREVIEW_ZOOM = 2;
 		const css = c.parentElement?.clientWidth ?? 300;
 		const m = measureGrid(ctx, cols, rows, css, '');
 		const dpr = Math.min(1.5, window.devicePixelRatio || 1);
@@ -254,7 +259,7 @@
 		}
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		const d: Dress = bow ? { ...dress, bow: 'drawn', drawn: bow } : { ...dress, bow: 'knot' };
-		const out = renderBouquet({ flowers, complete: true, yaw, cols, rows, ribbon, dress: d, sway: false, pick: false, zoom: 2.4, zoomAt: 0.1, pitch: 0.05 });
+		const out = renderBouquet({ flowers, complete: true, yaw, cols, rows, ribbon, dress: d, sway: false, pick: false, zoom: PREVIEW_ZOOM, zoomAt: 0.1, pitch: 0.04, fill: densityFor(cols) / 1.7 });
 		drawGridFast(ctx, out.grid, '', m, 1, dpr, stageBg(bg));
 	}
 

@@ -5,6 +5,11 @@
 	let { bg = $bindable(), onpick }: { bg: string; onpick?: () => void } = $props();
 
 	const cur = $derived(bgOf(bg));
+	const HINT = {
+		none: 'dark backdrop: glyphs glow',
+		darken: 'light backdrop: ink deepens, keeps its hue, stays crisp',
+		lighten: 'coloured backdrop: ink lifts off it, keeps its hue',
+	} as const;
 	const hsl = $derived(hexHsl(cur));
 	let hue = $state(0);
 	let light = $state(0);
@@ -69,7 +74,7 @@
 			/>
 		</label>
 	</div>
-	<p class="note">#{cur} · {stageBg(cur).light ? 'light backdrop: ink darkens for contrast' : 'dark backdrop: glyphs glow'}</p>
+	<p class="note">#{cur} · {HINT[stageBg(cur).ink.mode]}</p>
 </div>
 
 <style>

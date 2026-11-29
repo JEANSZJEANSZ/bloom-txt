@@ -4,7 +4,7 @@ import { clampDetail, DEFAULT_DETAIL, DEFAULT_STYLE, MIN_COLS } from './look';
 import { gridForDetail, preferredGrid, preferredRetroGrid } from './motion';
 import { gridToPlainText, measureStemJoints, renderBouquet } from './render';
 import { measureStemJoints as measureStemJointsRetro, renderBouquet as renderBouquetRetro } from './renderRetro';
-import { TUNES, TUNE_IDS, decodeMusic, encodeMusic, musicOf, tuneUrl } from './music';
+import { TUNES, TUNE_IDS, cleanClip, clipError, decodeMusic, encodeMusic, formatTime, musicOf, parseTime, parseYouTubeUrl, tuneUrl } from './music';
 import { DEFAULT_RIBBON } from './ribbon';
 import { decodeGift, encodeGift, fromPayload, giftsEqual, parseRoute, toPayload } from './share';
 import { surpriseBouquet } from './surprise';
@@ -554,12 +554,20 @@ describe('bow colour and music in the gift link', () => {
 		expect(giftsEqual(gift, back!)).toBe(true);
 	});
 
-	it('maps old YouTube links to a built-in song (no third-party player)', () => {
+	it('old YouTube links play their original video again, from their timestamp', () => {
 		const payload = { ...toPayload({ ...sampleGift(), ribbon: 'black' }), mu: 'yt:dQw4w9wgxcQ@43' };
 		const back = fromPayload(payload as unknown as ReturnType<typeof toPayload>);
 		expect(back.ribbon).toBe('black');
-		expect(back.music).toEqual({ kind: 'tune', id: 'piano' });
-		expect(toPayload(back).mu).toBe('piano');
+		expect(back.music).toEqual({ kind: 'youtube', id: 'dQw4w9wgxcQ', start: 43, end: 133 });
+		expect(toPayload(back).mu).toBe('yt:dQw4w9wgxcQ@43-133');
+	});
+
+	it('round-trips a YouTube clip with start and end', () => {
+		const gift: Gift = { ...sampleGift(), music: { kind: 'youtube', id: 'dQw4w9wgxcQ', start: 61, end: 125 } };
+		const back = decodeGift(encodeGift(gift));
+		expect(back!.music).toEqual({ kind: 'youtube', id: 'dQw4w9wgxcQ', start: 61, end: 125 });
+		expect(giftsEqual(gift, back!)).toBe(true);
+		expect(toPayload(gift).mu).toBe('yt:dQw4w9wgxcQ@61-125');
 	});
 
 	it('round-trips every built-in song', () => {
@@ -578,6 +586,53 @@ describe('bow colour and music in the gift link', () => {
 	});
 });
 
+describe('YouTube links and timestamps', () => {
+	const ID = 'dQw4w9wgxcQ';
+	it('parses every kind of YouTube URL', () => {
+		const cases: [string, { id: string; start?: number } | null][] = [
+			[`https://www.youtube.com/watch?v=${ID}`, { id: ID }],
+			[`https://youtube.com/watch?v=${ID}&t=43`, { id: ID, start: 43 }],
+			[`https://www.youtube.com/watch?v=${ID}&t=1m30s`, { id: ID, start: 90 }],
+			[`https://youtu.be/${ID}?t=75`, { id: ID, start: 75 }],
+			[`youtu.be/${ID}`, { id: ID }],
+			[`https://www.youtube.com/shorts/${ID}`, { id: ID }],
+			[`https://music.youtube.com/watch?v=${ID}&list=RDAMVM`, { id: ID }],
+			[`https://m.youtube.com/watch?v=${ID}#t=2m`, { id: ID, start: 120 }],
+			[`https://www.youtube.com/embed/${ID}?start=12`, { id: ID, start: 12 }],
+			[`https://www.youtube-nocookie.com/embed/${ID}`, { id: ID }],
+			[`https://www.youtube.com/live/${ID}?si=abc`, { id: ID }],
+			[ID, { id: ID }],
+			['https://vimeo.com/12345', null],
+			['https://youtube.com/watch?v=short', null],
+			['not a link', null],
+			['', null],
+		];
+		for (const [u, want] of cases) expect(parseYouTubeUrl(u), u).toEqual(want);
+	});
+	it('parses and formats timestamps', () => {
+		expect(parseTime('0:45')).toBe(45);
+		expect(parseTime('1:30')).toBe(90);
+		expect(parseTime('01:02:03')).toBe(3723);
+		expect(parseTime('90')).toBe(90);
+		expect(parseTime('1m30s')).toBe(90);
+		expect(parseTime('2h')).toBe(7200);
+		expect(parseTime(' 45s ')).toBe(45);
+		expect(parseTime('1:75')).toBeNull();
+		expect(parseTime('abc')).toBeNull();
+		expect(parseTime('')).toBeNull();
+		expect(formatTime(83)).toBe('1:23');
+		expect(formatTime(3723)).toBe('1:02:03');
+		expect(formatTime(5)).toBe('0:05');
+	});
+	it('validates clips', () => {
+		expect(clipError(10, 70)).toBe('');
+		expect(clipError(70, 10)).toMatch(/after/);
+		expect(clipError(0, 400)).toMatch(/under/);
+		expect(clipError(null, 10)).toMatch(/Start/);
+		expect(cleanClip(10, 5)).toEqual({ start: 10, end: 100 });
+	});
+});
+
 describe('music tokens', () => {
 	it('encodes and decodes music tokens, old ones included', () => {
 		expect(encodeMusic({ kind: 'none' })).toBeUndefined();
@@ -585,10 +640,16 @@ describe('music tokens', () => {
 		expect(decodeMusic('piano')).toEqual({ kind: 'tune', id: 'piano' });
 		expect(decodeMusic('musicbox')).toEqual({ kind: 'tune', id: 'musicbox' });
 		expect(decodeMusic('lofi')).toEqual({ kind: 'tune', id: 'lofi' });
-		expect(decodeMusic('yt:abcdefghijk')).toEqual({ kind: 'tune', id: 'piano' });
-		expect(decodeMusic('yt:abcdefghijk@8')).toEqual({ kind: 'tune', id: 'piano' });
+		expect(decodeMusic('yt:abcdefghijk')).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 0, end: 90 });
+		expect(decodeMusic('yt:abcdefghijk@8')).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 8, end: 98 });
+		expect(decodeMusic('yt:abcdefghijk@8-30')).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 8, end: 30 });
+		// end before start or a clip over 5 min is clamped, never rejected
+		expect(decodeMusic('yt:abcdefghijk@50-20')).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 50, end: 140 });
+		expect(decodeMusic('yt:abcdefghijk@0-900')).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 0, end: 300 });
 		expect(decodeMusic('yt:bad')).toEqual({ kind: 'none' });
-		expect(musicOf({ kind: 'youtube', id: 'abcdefghijk' })).toEqual({ kind: 'tune', id: 'piano' });
+		expect(decodeMusic('yt:abcdefghijk@x')).toEqual({ kind: 'none' });
+		expect(musicOf({ kind: 'youtube', id: 'abcdefghijk' })).toEqual({ kind: 'youtube', id: 'abcdefghijk', start: 0, end: 90 });
+		expect(encodeMusic({ kind: 'youtube', id: 'abcdefghijk', start: 5, end: 65 })).toBe('yt:abcdefghijk@5-65');
 	});
 	it('every song has a self-hosted file and a loop length', () => {
 		for (const id of TUNE_IDS) {

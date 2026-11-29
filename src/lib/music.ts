@@ -1,13 +1,97 @@
 /**
- * Built-in songs. All are original compositions rendered offline by
- * `scripts/render-music.py` into small MP3 loops that ship with the site
- * (public/music). Nothing is streamed from a third party, so no foreign
- * player UI can ever appear on a gift.
+ * Built-in songs (original compositions rendered offline by
+ * `scripts/render-music.py` into MP3 loops in public/music), or a looped clip
+ * of a YouTube video played through the official IFrame Player (ytPlayer.ts).
  */
 
 export type TuneId = 'musicbox' | 'piano' | 'lofi' | 'stars' | 'guitar';
 
-export type Music = { kind: 'none' } | { kind: 'tune'; id: TuneId };
+/** A clip of a YouTube video, looped from `start` to `end` (seconds). */
+export type YouTubeMusic = { kind: 'youtube'; id: string; start: number; end: number };
+export type Music = { kind: 'none' } | { kind: 'tune'; id: TuneId } | YouTubeMusic;
+
+/** Longest clip a gift can loop (seconds). */
+export const YT_MAX_CLIP = 300;
+/** Latest start we accept (12 h, longer than any normal video). */
+export const YT_MAX_START = 43200;
+/** Clip length used when only a start is known (old links, a bare URL). */
+export const YT_DEFAULT_CLIP = 90;
+
+const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** Parse '90', '1:30', '01:02:03', '1m30s', '2h', '45s'. Returns whole seconds or null. */
+export function parseTime(raw: string | null | undefined): number | null {
+	if (raw == null) return null;
+	const v = String(raw).trim().toLowerCase();
+	if (!v) return null;
+	if (/^\d+(\.\d+)?$/.test(v)) return Math.floor(Number(v));
+	if (/^\d{1,3}(:\d{1,2}){1,2}$/.test(v)) {
+		const parts = v.split(':').map(Number);
+		if (parts.slice(1).some((p) => p > 59)) return null;
+		return parts.reduce((a, b) => a * 60 + b, 0);
+	}
+	const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(v);
+	if (m && (m[1] || m[2] || m[3])) return (Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0)) * 60 + Number(m[3] ?? 0);
+	return null;
+}
+
+/** 83 → '1:23', 3723 → '1:02:03'. */
+export function formatTime(sec: number): string {
+	const t = Math.max(0, Math.floor(sec));
+	const h = Math.floor(t / 3600);
+	const m = Math.floor((t % 3600) / 60);
+	const s = t % 60;
+	return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Pull the video id (and a `t=` / `start=` timestamp) out of anything a person
+ * might paste: watch, youtu.be, shorts, embed, live, music.youtube, m., the
+ * nocookie domain, or a bare 11-character id.
+ */
+export function parseYouTubeUrl(raw: string): { id: string; start?: number } | null {
+	const text = (raw ?? '').trim();
+	if (!text) return null;
+	if (YT_ID.test(text)) return { id: text };
+	let u: URL;
+	try {
+		u = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);
+	} catch {
+		return null;
+	}
+	const host = u.hostname.toLowerCase().replace(/^www\.|^m\.|^music\./, '');
+	let id: string | null = null;
+	if (host === 'youtu.be') id = u.pathname.split('/')[1] ?? null;
+	else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+		const seg = u.pathname.split('/').filter(Boolean);
+		if (seg[0] === 'watch') id = u.searchParams.get('v');
+		else if (['shorts', 'embed', 'live', 'v', 'e'].includes(seg[0] ?? '')) id = seg[1] ?? null;
+		else if (!seg.length) id = u.searchParams.get('v');
+	}
+	if (!id || !YT_ID.test(id)) return null;
+	const hash = new URLSearchParams(u.hash.replace(/^#/, ''));
+	const t = parseTime(u.searchParams.get('t') ?? u.searchParams.get('start') ?? hash.get('t'));
+	return t != null && t > 0 && t <= YT_MAX_START ? { id, start: t } : { id };
+}
+
+/** Clamp a clip into the rules: 0 ≤ start, start < end ≤ start + YT_MAX_CLIP. */
+export function cleanClip(start: number, end?: number): { start: number; end: number } {
+	const s = Math.max(0, Math.min(YT_MAX_START, Math.floor(Number.isFinite(start) ? start : 0)));
+	let e = end !== undefined && Number.isFinite(end) ? Math.floor(end) : s + YT_DEFAULT_CLIP;
+	if (e <= s) e = s + YT_DEFAULT_CLIP;
+	if (e - s > YT_MAX_CLIP) e = s + YT_MAX_CLIP;
+	return { start: s, end: e };
+}
+
+/** Why a start/end pair is not allowed, or '' when it is fine. */
+export function clipError(start: number | null, end: number | null): string {
+	if (start == null) return 'Start needs mm:ss, like 0:45.';
+	if (end == null) return 'End needs mm:ss, like 1:30.';
+	if (end <= start) return 'End has to come after the start.';
+	if (end - start > YT_MAX_CLIP) return `Keep the clip under ${YT_MAX_CLIP / 60} minutes.`;
+	if (start > YT_MAX_START) return 'That start is too far in.';
+	return '';
+}
 
 export const DEFAULT_MUSIC: Music = { kind: 'none' };
 
@@ -31,7 +115,7 @@ export const TUNES: Record<TuneId, TuneInfo> = {
 	stars: { name: 'Starlight', blurb: 'Pads and tiny bells, like a sky.', glyph: '✦', cycle: 58.18182, bpm: 66 },
 };
 
-/** Gift links made when a song could come from YouTube now get this one. */
+/** Played instead when a YouTube clip can't play (removed, embedding off). */
 export const YOUTUBE_FALLBACK: TuneId = 'piano';
 
 export function isTuneId(v: unknown): v is TuneId {
@@ -44,7 +128,10 @@ export function musicOf(v: unknown): Music {
 	if (typeof v === 'object' && v && 'kind' in (v as object)) {
 		const m = v as { kind: string; id?: unknown };
 		if (m.kind === 'tune' && isTuneId(m.id)) return { kind: 'tune', id: m.id };
-		if (m.kind === 'youtube') return { kind: 'tune', id: YOUTUBE_FALLBACK };
+		if (m.kind === 'youtube') {
+			const y = v as { id?: unknown; start?: unknown; end?: unknown };
+			if (typeof y.id === 'string' && YT_ID.test(y.id)) return { kind: 'youtube', id: y.id, ...cleanClip(Number(y.start ?? 0), y.end === undefined ? undefined : Number(y.end)) };
+		}
 	}
 	return { kind: 'none' };
 }
@@ -52,25 +139,37 @@ export function musicOf(v: unknown): Music {
 export function musicsEqual(a: Music | undefined, b: Music | undefined): boolean {
 	const x = a ?? DEFAULT_MUSIC;
 	const y = b ?? DEFAULT_MUSIC;
-	if (x.kind === 'none' || y.kind === 'none') return x.kind === y.kind;
+	if (x.kind !== y.kind) return false;
+	if (x.kind === 'none' || y.kind === 'none') return true;
+	if (x.kind === 'youtube' && y.kind === 'youtube') return x.id === y.id && x.start === y.start && x.end === y.end;
 	return x.id === y.id;
 }
 
 export function encodeMusic(music: Music | undefined): string | undefined {
 	if (!music || music.kind === 'none') return undefined;
+	if (music.kind === 'youtube') {
+		const c = cleanClip(music.start, music.end);
+		return `yt:${music.id}@${c.start}-${c.end}`;
+	}
 	return music.id;
 }
 
-/** Old links may carry `yt:VIDEOID[@sec]`; those map to a built-in song. */
+/**
+ * `musicbox` … built-in songs; `yt:VIDEOID[@start[-end]]` a YouTube clip.
+ * Older links carried `yt:VIDEOID[@start]` (no end) and play again from that
+ * start for the default clip length.
+ */
 export function decodeMusic(raw: unknown): Music {
 	if (typeof raw !== 'string' || !raw) return { kind: 'none' };
 	if (isTuneId(raw)) return { kind: 'tune', id: raw };
-	if (/^yt:[A-Za-z0-9_-]{11}(?:@\d+)?$/.test(raw)) return { kind: 'tune', id: YOUTUBE_FALLBACK };
+	const m = /^yt:([A-Za-z0-9_-]{11})(?:@(\d{1,6})(?:-(\d{1,6}))?)?$/.exec(raw);
+	if (m) return { kind: 'youtube', id: m[1], ...cleanClip(Number(m[2] ?? 0), m[3] === undefined ? undefined : Number(m[3])) };
 	return { kind: 'none' };
 }
 
 export function musicLabel(music: Music | undefined): string {
 	if (!music || music.kind === 'none') return 'No music';
+	if (music.kind === 'youtube') return `YouTube · ${formatTime(music.start)}–${formatTime(music.end)}`;
 	return TUNES[music.id].name;
 }
 
@@ -159,7 +258,7 @@ export type SongHandle = {
  * Play a song on the shared context, looping seamlessly from 0.5 s to
  * 0.5 s + cycle (the file carries one extra second for decoder offsets).
  */
-export function playSong(id: TuneId, opts: { volume?: number; fadeIn?: number } = {}): SongHandle {
+export function playSong(id: TuneId, opts: { volume?: number; fadeIn?: number; dest?: AudioNode } = {}): SongHandle {
 	const ctx = audioContext();
 	const volume = opts.volume ?? 0.8;
 	let src: AudioBufferSourceNode | null = null;
@@ -175,7 +274,7 @@ export function playSong(id: TuneId, opts: { volume?: number; fadeIn?: number } 
 		bins = new Uint8Array(analyser.frequencyBinCount);
 		gain.gain.value = 0.0001;
 		gain.connect(analyser);
-		analyser.connect(ctx.destination);
+		analyser.connect(opts.dest ?? ctx.destination);
 	}
 	const ready: Promise<boolean> = ctx
 		? bufferFor(ctx, id)

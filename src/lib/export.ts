@@ -1,4 +1,4 @@
-import { drawGrid, drawGridFast, measureGrid, waitForFonts } from './draw';
+import { drawGrid, drawGridFast, measureGrid, stageBg, waitForFonts } from './draw';
 import { gridToPlainText } from './render';
 import type { Grid } from './types';
 
@@ -32,6 +32,8 @@ export async function copyPlainText(grid: Grid, note?: string): Promise<boolean>
 export type PngOptions = {
 	/** Use classic fillText glyphs (retro). Default is the shaded 3D blit. */
 	plain?: boolean;
+	/** Stage backdrop hex (no '#'); the PNG uses it and its contrast-safe ink. */
+	bg?: string;
 };
 
 export async function downloadPng(grid: Grid, note?: string, filename = 'bloom.txt.png', opts?: PngOptions): Promise<void> {
@@ -54,8 +56,9 @@ export async function bouquetToPngBlob(grid: Grid, note?: string, opts?: PngOpti
 	const metrics = measureGrid(ctx, cols, rows, Math.max(720, Math.min(2400, cols * 7 + 72)), note ?? '');
 	canvas.width = metrics.width;
 	canvas.height = metrics.height;
-	if (opts?.plain) drawGrid(ctx, grid, note ?? '', metrics, 1);
-	else drawGridFast(ctx, grid, note ?? '', metrics, 1, 1);
+	const tone = stageBg(opts?.bg);
+	if (opts?.plain) drawGrid(ctx, grid, note ?? '', metrics, 1, tone);
+	else drawGridFast(ctx, grid, note ?? '', metrics, 1, 1, tone);
 	return await new Promise<Blob>((resolve, reject) => {
 		canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not make a PNG'))), 'image/png');
 	});

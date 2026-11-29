@@ -18,6 +18,7 @@
 
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { placeCard } from '../lib/cardPlace';
 	import { drawGrid, drawGridFast, measureGrid, stageBg, waitForFonts, type DrawMetrics } from '../lib/draw';
 	import { AUTO_YAW_SPEED, GROW_DURATION, GROW_SKIP, prefersReducedMotion, SLOW_YAW_SPEED, stageGrid } from '../lib/motion';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
@@ -105,6 +106,57 @@
 	let sized = '';
 	let cellWorld = 0.01;
 	let heads: { cx: number; cy: number; depth: number }[] = [];
+	type SelBox = { c0: number; r0: number; c1: number; r1: number };
+	let cardW = 0;
+	let cardH = 0;
+	let cardEl: HTMLElement | null = null;
+	let cardRO: ResizeObserver | null = null;
+	/**
+	 * Park the edit card beside the selected item's on-screen box (never over
+	 * it): right, then left, then below/above, clamped to the stage under the
+	 * top bar. Phones dock it as a compact sheet away from the item. Runs every
+	 * drawn frame, so it follows drags, pinches and camera turns.
+	 */
+	function placeAnchor(el: HTMLElement, box: SelBox | undefined) {
+		const h = selected >= 0 ? heads[selected] : selectedDeco >= 0 ? decoHeads[selectedDeco] : undefined;
+		if (!h || h.cx <= -50 || !metrics) {
+			el.style.visibility = 'hidden';
+			return;
+		}
+		const card = el.firstElementChild as HTMLElement | null;
+		if (card !== cardEl) {
+			cardRO?.disconnect();
+			cardEl = card;
+			cardW = card?.offsetWidth ?? 0;
+			cardH = card?.offsetHeight ?? 0;
+			if (card && typeof ResizeObserver !== 'undefined') {
+				cardRO = new ResizeObserver(() => {
+					cardW = card.offsetWidth;
+					cardH = card.offsetHeight;
+				});
+				cardRO.observe(card);
+			}
+		}
+		const { padX, padY, charW, lineHeight } = metrics;
+		const b = box ?? { c0: h.cx - 4, c1: h.cx + 5, r0: h.cy - 2, r1: h.cy + 3 };
+		const item = {
+			x0: canvasLeft + padX + b.c0 * charW,
+			x1: canvasLeft + padX + b.c1 * charW,
+			y0: canvasTop + padY + b.r0 * lineHeight,
+			y1: canvasTop + padY + b.r1 * lineHeight,
+		};
+		const W = host?.clientWidth ?? 0;
+		const H = host?.clientHeight ?? 0;
+		if (!cardW || !W) {
+			el.style.visibility = 'hidden';
+			return;
+		}
+		const p = placeCard(item, { w: cardW, h: cardH }, { x0: 0, y0: topInset, x1: W, y1: H }, { compact: W < 640 });
+		if (el.dataset.side !== p.side) el.dataset.side = p.side;
+		el.style.setProperty('--arrow', `${p.arrow.toFixed(0)}px`);
+		el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+		el.style.visibility = 'visible';
+	}
 	let decoHeads: { cx: number; cy: number; depth: number }[] = [];
 	const blooms = new Map<number, number>();
 	let cursor = $state<'grab' | 'grabbing' | 'pointer' | 'move'>('grab');
@@ -274,24 +326,7 @@
 		if (look === 'retro') drawGrid(ctx, out.grid, '', metrics, 1, tone);
 		else drawGridFast(ctx, out.grid, '', metrics, 1, dpr, tone);
 
-		if (anchor) {
-			const h = selected >= 0 ? heads[selected] : selectedDeco >= 0 ? decoHeads[selectedDeco] : undefined;
-			if (h && h.cx > -50) {
-				let x = canvasLeft + metrics.padX + (h.cx + 0.5) * metrics.charW;
-				const y = canvasTop + metrics.padY + (h.cy + 0.5) * metrics.lineHeight;
-				// Keep the card on screen and clear of the top bar: flip it under
-				// the head when there is no room above.
-				const card = anchor.firstElementChild as HTMLElement | null;
-				const ch = card?.offsetHeight ?? 0;
-				const cw = card?.offsetWidth ?? 0;
-				const W = host?.clientWidth ?? 0;
-				const flip = ch > 0 && y - ch - 30 < topInset;
-				if (cw && W) x = Math.max(cw / 2 + 6, Math.min(W - cw / 2 - 6, x));
-				if (anchor.dataset.flip !== (flip ? '1' : '0')) anchor.dataset.flip = flip ? '1' : '0';
-				anchor.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-				anchor.style.visibility = 'visible';
-			} else anchor.style.visibility = 'hidden';
-		}
+		if (anchor) placeAnchor(anchor, (out as { selBox?: SelBox }).selBox);
 
 		const sink = (window as unknown as { __bloomStagePerf?: { times: number[]; stamps: number[] } }).__bloomStagePerf;
 		if (sink) {
@@ -531,6 +566,7 @@
 	});
 
 	onDestroy(() => {
+		cardRO?.disconnect();
 		if (raf) cancelAnimationFrame(raf);
 		ro?.disconnect();
 		io?.disconnect();
