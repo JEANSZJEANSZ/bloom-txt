@@ -5,6 +5,7 @@ import { COLOR_ORDER } from './palette';
 import { clampDetail, DEFAULT_DETAIL } from './look';
 import { decodeMusic, encodeMusic } from './music';
 import { DEFAULT_RIBBON, isRibbonId, ribbonOf } from './ribbon';
+import { decodeDress, encodeDress } from './dress';
 import { CUSTOM_BASE, customKey, decodeCustom, encodeCustom, isHex6, MAX_CUSTOM_FLOWERS, type CustomFlower } from './customFlower';
 import type { ColorId, CritterId, FlowerTransform, FlowerTuple, Gift, GiftPayload, OccasionId, Placement } from './types';
 import { LIMITS } from './types';
@@ -103,6 +104,8 @@ export function toPayload(gift: Gift): GiftPayload {
 	const mu = encodeMusic(gift.music);
 	if (mu) payload.mu = mu;
 	if (isHex6(gift.bg)) payload.bg = gift.bg;
+	const w = encodeDress(gift.dress);
+	if (w) payload.w = w;
 	return payload;
 }
 
@@ -148,6 +151,8 @@ export function fromPayload(p: GiftPayload): Gift {
 	const music = decodeMusic(p.mu);
 	if (music.kind !== 'none') gift.music = music;
 	if (isHex6(p.bg)) gift.bg = p.bg;
+	const dress = decodeDress(p.w);
+	if (dress) gift.dress = dress;
 	return gift;
 }
 

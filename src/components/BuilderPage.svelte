@@ -18,8 +18,10 @@
 		MAX_CUSTOM_FLOWERS,
 		nearestColorId,
 		CUSTOM_BASE,
+		mapCustomColors,
 		type CustomFlower,
 	} from '../lib/customFlower';
+	import { cleanDecoText, cleanDress, DECO_META, MAX_DECOS, type Deco, type DecoId, type DrawnBow, type Dress } from '../lib/dressUi';
 	import { createHistory } from '../lib/history';
 	import { isMuted, onMuteChange, setMuted, sfx } from '../lib/sfx';
 	import {
@@ -42,6 +44,8 @@
 	import SeedTray from './SeedTray.svelte';
 	import BgPicker from './BgPicker.svelte';
 	import Sketchbook from './Sketchbook.svelte';
+	import BowSketch from './BowSketch.svelte';
+	import DressPanel from './DressPanel.svelte';
 	import FlowerPreview from './FlowerPreview.svelte';
 
 	const DRAFT_KEY = 'bloom-txt:draft';
@@ -84,6 +88,7 @@
 			music: DEFAULT_MUSIC,
 			bg: DEFAULT_BG,
 			sketches: [] as CustomFlower[],
+			dress: {} as Dress,
 		};
 		try {
 			const raw = localStorage.getItem(DRAFT_KEY);
@@ -100,6 +105,7 @@
 				music: musicOf(d.music),
 				bg: bgOf(d.bg),
 				sketches: (Array.isArray(d.sketches) ? d.sketches : []).map(cleanCustom).filter(Boolean).slice(0, 6) as CustomFlower[],
+				dress: cleanDress(d.dress) ?? {},
 			};
 		} catch {
 			return fallback;
@@ -116,6 +122,10 @@
 	let music: Music = $state(draft.music);
 	let bg: string = $state(draft.bg);
 	let sketches: CustomFlower[] = $state(draft.sketches);
+	let dress: Dress = $state(draft.dress);
+	let selDeco = $state(-1);
+	let bowDrawing = $state(false);
+	let hudH = $state(0);
 
 	let selected = $state(-1);
 	let chapter = $state<1 | 2 | 3 | 4>(1);
@@ -137,7 +147,10 @@
 		...(ribbonOf(ribbon) !== DEFAULT_RIBBON ? { ribbon: ribbonOf(ribbon) } : {}),
 		...(encodeMusic(music) ? { music } : {}),
 		...(bgOf(bg) !== DEFAULT_BG ? { bg: bgOf(bg) } : {}),
+		...(cleanDress(dress) ? { dress: cleanDress(dress) } : {}),
 	});
+	const decos = $derived(dress.deco ?? []);
+	const selD = $derived(selDeco >= 0 ? decos[selDeco] : undefined);
 	const linkLength = $derived(flowers.length ? giftUrl(gift).length : 0);
 	const tone = $derived(stageBg(bgOf(bg)));
 	const vaseFull = $derived(flowers.length >= LIMITS.flowers);
@@ -155,6 +168,7 @@
 			music,
 			bg: bgOf(bg),
 			sketches,
+			dress,
 		});
 		try {
 			localStorage.setItem(DRAFT_KEY, snapshot);
@@ -165,6 +179,7 @@
 
 	$effect(() => {
 		if (selected >= flowers.length) selected = -1;
+		if (selDeco >= (dress.deco?.length ?? 0)) selDeco = -1;
 	});
 
 	/* ------------------------------------------------------------- history */
@@ -176,6 +191,7 @@
 		bg: string;
 		style: RenderStyle;
 		detail: number;
+		dress: Dress;
 	};
 	const history = createHistory<Snap>(100);
 	let histTick = $state(0);
@@ -183,7 +199,7 @@
 	const canRedo = $derived(histTick >= 0 && history.canRedo());
 
 	function snap(): Snap {
-		return $state.snapshot({ flowers, critters, ribbon, bg, style, detail }) as Snap;
+		return $state.snapshot({ flowers, critters, ribbon, bg, style, detail, dress }) as Snap;
 	}
 	function restore(s: Snap) {
 		applying = true;
@@ -193,6 +209,7 @@
 		bg = s.bg;
 		style = s.style;
 		detail = s.detail;
+		dress = s.dress ?? {};
 	}
 
 	/*
@@ -345,10 +362,12 @@
 		if (!f) return;
 		commit(() => {
 			if (f.custom) {
-				const h = hexHsl(f.custom.petal);
-				const petal = hslHex((h.h + 30 * dir + 360) % 360, Math.max(0.5, h.s), clampN(h.l, 0.4, 0.75));
-				const custom = { ...f.custom, petal };
-				flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(petal) } : x));
+				const shift = (hex: string) => {
+					const h = hexHsl(hex);
+					return hslHex((h.h + 30 * dir + 360) % 360, Math.max(0.5, h.s), clampN(h.l, 0.25, 0.8));
+				};
+				const custom = mapCustomColors(f.custom, shift);
+				flowers = flowers.map((x, j) => (j === i ? { ...x, custom, color: nearestColorId(custom.petal) } : x));
 			} else {
 				const k = COLOR_ORDER.indexOf(f.color);
 				const color = COLOR_ORDER[(k + dir + COLOR_ORDER.length) % COLOR_ORDER.length];
@@ -390,9 +409,67 @@
 	}
 
 	function select(i: number) {
+		if (i < 0) selDeco = -1;
 		if (i === selected) return;
 		selected = i;
-		if (i >= 0) sfx('pluck', 1.15);
+		if (i >= 0) {
+			selDeco = -1;
+			sfx('pluck', 1.15);
+		}
+	}
+
+	/* --------------------------------------------------------- decorations */
+
+	function setDecos(next: Deco[]) {
+		dress = { ...dress, deco: next };
+	}
+	function selectDeco(i: number) {
+		selected = -1;
+		if (i === selDeco) return;
+		selDeco = i;
+		if (i >= 0) sfx('pluck', 1.25);
+	}
+	function addDeco(id: DecoId) {
+		if (decos.length >= MAX_DECOS) {
+			sfx('thud');
+			flash(`Up to ${MAX_DECOS} decorations.`);
+			return;
+		}
+		setDecos([...decos, id === 'tag' ? { id, text: letter.to ? cleanDecoText(`for ${letter.to}`) : 'for you' } : { id }]);
+		selected = -1;
+		selDeco = decos.length - 1;
+		sfx('pop', 1.3);
+		flash(`${DECO_META[id].name} added — drag it on the stage.`);
+	}
+	function setDeco(i: number, d: Deco) {
+		setDecos(decos.map((x, j) => (j === i ? d : x)));
+	}
+	function removeDeco(i: number) {
+		setDecos(decos.filter((_, j) => j !== i));
+		selDeco = -1;
+		sfx('thud');
+	}
+	function dupDeco(i: number) {
+		const d = decos[i];
+		if (!d || decos.length >= MAX_DECOS) return;
+		setDecos([...decos, { ...d, x: clampN((d.x ?? 0) + 0.1, -0.8, 0.8), y: clampN((d.y ?? 0) - 0.04, -0.8, 0.8) }]);
+		selDeco = decos.length - 1;
+		sfx('pop', 1.2);
+	}
+	function nudgeDeco(i: number, dx: number, dy: number, ds = 1) {
+		const d = decos[i];
+		if (!d) return;
+		setDeco(i, { ...d, x: clampN((d.x ?? 0) + dx, -0.8, 0.8), y: clampN((d.y ?? 0) + dy, -0.8, 0.8), s: clampN((d.s ?? 1) * ds, 0.5, 2) });
+		sfx('tick');
+	}
+	function ondecomove(i: number, d: Deco, phase: MovePhase) {
+		if (phase === 'move') setDeco(i, d);
+		if (phase === 'end') sfx('tick', 0.9);
+	}
+	function onBow(b: DrawnBow) {
+		bowDrawing = false;
+		dress = { ...dress, bow: 'drawn', drawn: b };
+		flash('Bow tied on.');
 	}
 
 	function onmove(i: number, t: FlowerTransform, phase: MovePhase) {
@@ -633,7 +710,7 @@
 	}
 
 	function onkey(e: KeyboardEvent) {
-		if (drawing || typing(e.target)) return;
+		if (drawing || bowDrawing || typing(e.target)) return;
 		if (cheats) {
 			if (e.key === 'Escape' || e.key === '?') {
 				e.preventDefault();
@@ -687,6 +764,32 @@
 			case '.':
 			case '>':
 				return act(() => flowers.length && select(i < 0 || i >= flowers.length - 1 ? 0 : i + 1));
+		}
+		if (i < 0 && selDeco >= 0) {
+			const d = selDeco;
+			switch (k) {
+				case 'ArrowLeft':
+					return act(() => nudgeDeco(d, -step, 0));
+				case 'ArrowRight':
+					return act(() => nudgeDeco(d, step, 0));
+				case 'ArrowUp':
+					return act(() => nudgeDeco(d, 0, step));
+				case 'ArrowDown':
+					return act(() => nudgeDeco(d, 0, -step));
+				case '+':
+				case '=':
+					return act(() => nudgeDeco(d, 0, 0, 1.1));
+				case '-':
+				case '_':
+					return act(() => nudgeDeco(d, 0, 0, 1 / 1.1));
+				case 'd':
+				case 'D':
+					return act(() => dupDeco(d));
+				case 'Delete':
+				case 'Backspace':
+					return act(() => removeDeco(d));
+			}
+			return;
 		}
 		if (i < 0) {
 			if (k.startsWith('Arrow') && flowers.length) act(() => select(0));
@@ -793,8 +896,11 @@
 		['s', 'surprise bouquet'],
 		['r', 'pause / resume spin'],
 		['m', 'sound on / off'],
+		['click a decoration', 'select it · drag to move · wheel to resize'],
 		['?', 'this sheet'],
 	];
+
+	const DECO_SWATCHES = ['ffb347', 'ff4d6d', 'ff8ad4', 'ffd23d', 'fff3d6', 'f6f3ec', '4da3ff', 'b46bff', '3fae55', '2a2a2e'];
 
 	function flowerName(f: Placement) {
 		return f.custom ? 'Hand-drawn' : FLOWER_BY_ID[f.id].name;
@@ -828,10 +934,19 @@
 			</div>
 			<div class="block reuse">
 				<h3><span>C</span> Bow</h3>
+				<DressPanel {dress} part="bow" onchange={(d) => (dress = d)} ondrawbow={() => (bowDrawing = true)} />
 				<RibbonPicker bind:ribbon />
 			</div>
+			<div class="block">
+				<h3><span>D</span> Wrapping</h3>
+				<DressPanel {dress} part="wrap" onchange={(d) => (dress = d)} />
+			</div>
+			<div class="block">
+				<h3><span>E</span> Decorations</h3>
+				<DressPanel {dress} part="deco" onchange={(d) => (dress = d)} onadddeco={addDeco} />
+			</div>
 			<div class="block reuse">
-				<h3><span>D</span> Little friends</h3>
+				<h3><span>F</span> Little friends</h3>
 				<CritterPicker {critters} onadd={addCritter} onremove={removeCritter} />
 			</div>
 			<div class="row">
@@ -878,6 +993,11 @@
 			{ribbon}
 			{bg}
 			{selected}
+			{dress}
+			selectedDeco={selDeco}
+			topInset={hudH}
+			ondeco={selectDeco}
+			{ondecomove}
 			locked={!!ghost}
 			anchor={inspectorEl}
 			onselect={select}
@@ -886,7 +1006,7 @@
 			onrotate={(on) => (rotating = on)}
 		/>
 
-		<header class="hud">
+		<header class="hud" bind:clientHeight={hudH}>
 			<div class="brand">
 				<span class="mark">bloom<i>.txt</i></span>
 				<span class="count" title="Stems in the vase"><b>{String(flowers.length).padStart(2, '0')}</b>/{LIMITS.flowers}</span>
@@ -915,6 +1035,43 @@
 		</header>
 
 		<div class="inspector" bind:this={inspectorEl} aria-live="polite">
+			{#if selD && !sel}
+				<div class="card">
+					<p class="iname"><em>{DECO_META[selD.id].name}</em> <span>✦{String(selDeco + 1).padStart(2, '0')}</span></p>
+					{#if selD.id === 'tag'}
+						<div class="irow">
+							<input
+								class="tagtext"
+								type="text"
+								maxlength="14"
+								placeholder="tag text"
+								aria-label="Gift tag text"
+								value={selD.text ?? ''}
+								oninput={(e) => setDeco(selDeco, { ...selD, text: cleanDecoText((e.currentTarget as HTMLInputElement).value) })}
+							/>
+						</div>
+					{/if}
+					<div class="irow dots">
+						{#each DECO_SWATCHES as c (c)}
+							<button
+								type="button"
+								class:on={(selD.c ?? DECO_META[selD.id].color) === c}
+								style:--c="#{c}"
+								aria-label="Colour #{c}"
+								onclick={() => setDeco(selDeco, { ...selD, c })}
+							></button>
+						{/each}
+					</div>
+					<div class="irow">
+						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
+						<span class="pct">{Math.round((selD.s ?? 1) * 100)}%</span>
+						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1.1)} aria-label="Bigger">+</button>
+						<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}) })} aria-label="Reset position" title="Back to its spot">⌂</button>
+						<button type="button" onclick={() => dupDeco(selDeco)} aria-label="Duplicate">×2</button>
+						<button type="button" class="del" onclick={() => removeDeco(selDeco)} aria-label="Remove">✕</button>
+					</div>
+				</div>
+			{/if}
 			{#if sel}
 				<div class="card">
 					<p class="iname"><em>{flowerName(sel)}</em> <span>#{String(selected + 1).padStart(2, '0')}</span></p>
@@ -1039,6 +1196,18 @@
 		<FlowerPreview flower={ghost.p} label="" renderStyle={style} width={120} bg={bgOf(bg)} />
 		<span>{flowerName(ghost.p)}</span>
 	</div>
+{/if}
+
+{#if bowDrawing}
+	<BowSketch
+		initial={dress.drawn}
+		{flowers}
+		{ribbon}
+		{dress}
+		bg={bgOf(bg)}
+		onsave={onBow}
+		onclose={() => (bowDrawing = false)}
+	/>
 {/if}
 
 {#if drawing}
@@ -1245,6 +1414,24 @@
 		gap: 0.35rem;
 		white-space: nowrap;
 		animation: pop 0.22s var(--ease-out);
+	}
+	.inspector:global([data-flip='1']) .card {
+		bottom: auto;
+		top: 1.6rem;
+	}
+	.inspector:global([data-flip='1']) .card::after {
+		bottom: auto;
+		top: -0.55rem;
+		transform: translateX(-50%) rotate(225deg);
+	}
+	.tagtext {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		border: 2px solid var(--s-ink);
+		background: #fff;
+		color: var(--s-ink);
+		padding: 0.25rem 0.4rem;
+		width: 11rem;
 	}
 	.card::after {
 		content: '';
@@ -1823,6 +2010,10 @@
 		}
 		.inspector .card {
 			bottom: 1.2rem;
+		}
+		.inspector:global([data-flip='1']) .card {
+			bottom: auto;
+			top: 1.2rem;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

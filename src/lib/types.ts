@@ -117,6 +117,8 @@ export type Gift = {
 	music?: import('./music').Music;
 	/** Optional stage background, 6-digit hex without '#'; missing = classic night. */
 	bg?: string;
+	/** Optional bow style, drawn bow, wrapping paper and decorations. */
+	dress?: import('./dress').Dress;
 };
 
 /**
@@ -146,6 +148,8 @@ export type GiftPayload = {
 	mu?: string;
 	/** Stage background colour (hex, no '#'); omit for the classic night. */
 	bg?: string;
-	/** Hand-drawn flowers: [sym, petalHex, centerHex, strokes]. */
+	/** Hand-drawn flowers: [sym, petalHex, centerHex, strokes, ext?]. */
 	cf?: import('./customFlower').CustomTuple[];
+	/** Bow style / drawn bow / wrap / decorations; omit for the classic look. */
+	w?: import('./dress').DressPayload;
 };

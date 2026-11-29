@@ -4,6 +4,7 @@
 	import { AUTO_YAW_SPEED, GROW_DURATION, GROW_SKIP, gridForDetail, prefersReducedMotion, SLOW_YAW_SPEED } from '../lib/motion';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
 	import { DEFAULT_RIBBON, type RibbonId } from '../lib/ribbon';
+	import type { Dress } from '../lib/dress';
 	import { renderBouquet as renderBouquet3d } from '../lib/render';
 	import { renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
 	import type { Grid, Placement, RenderStyle } from '../lib/types';
@@ -33,6 +34,7 @@
 		dropName = 'flower',
 		locked = false,
 		ribbon = DEFAULT_RIBBON,
+		dress,
 		skin = 'terminal',
 		bg = '',
 	}: {
@@ -56,6 +58,7 @@
 		/** Ignore drag-to-spin / tap-to-skip while a flower drag is in progress. */
 		locked?: boolean;
 		ribbon?: RibbonId;
+		dress?: Dress;
 		/** Terminal chrome in the studio; a frameless glow on the gift page. */
 		skin?: 'terminal' | 'ether';
 		/** Stage colour, hex without '#'. Empty = classic night. */
@@ -215,6 +218,7 @@
 			cols: colsRows.cols,
 			rows: colsRows.rows,
 			ribbon,
+			dress,
 		});
 		lastGrid = rendered.grid;
 		drewOnce = true;

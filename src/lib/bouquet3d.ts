@@ -5,7 +5,8 @@
  */
 import { resolveFlowerColors } from './flowerColors';
 import { flowerMesh, SLOT_COUNT, type FlowerMesh } from './flora3d';
-import { customColors, customMesh } from './customFlower';
+import { customColors, customMesh, sketchMask, sketchMaskAt, PAD_MAX } from './customFlower';
+import { cleanDress, WRAP_DEFAULT_COLOR, type Dress } from './dress';
 import { mulberry32, seedFromFlowers } from './rng';
 import { DEFAULT_RIBBON, RIBBON, type RibbonId } from './ribbon';
 import type { ColorId, FlowerId, Placement } from './types';
@@ -32,6 +33,8 @@ export const KIND_LEAF = 1;
 export const KIND_FLOWER = 2;
 export const KIND_ROOT = 3;
 export const KIND_RIBBON = 4;
+export const KIND_WRAP = 5;
+export const KIND_DECO = 6;
 
 export type Group = {
 	kind: number;
@@ -46,6 +49,8 @@ export type Group = {
 	origin: V3;
 	/** For stem leaves: where on the stem the leaf is attached (0–1). */
 	attach: number;
+	/** Surface id for the per-cell resolve / picking (default 1000 + kind). */
+	sid?: number;
 };
 
 export type Scene3 = {
@@ -58,17 +63,21 @@ export type Scene3 = {
 	/** Flower-head points only, for close-up framing. */
 	headBounds: V3[];
 	tie: V3;
+	/** Head dome: centre and horizontal / vertical radii (for decoration homes). */
+	dome: { c: V3; rh: number; rv: number; low: number };
+	/** Ribbon band radius. */
+	band: number;
 };
 
 const TAU = Math.PI * 2;
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 
-function scaleRgb(rgb: number, f: number): number {
+export function scaleRgb(rgb: number, f: number): number {
 	const c = (s: number) => Math.max(0, Math.min(255, Math.round(((rgb >> s) & 255) * f)));
 	return (c(16) << 16) | (c(8) << 8) | c(0);
 }
 
-function hexToInt(hex: string): number {
+export function hexToInt(hex: string): number {
 	return parseInt(hex.replace('#', ''), 16) | 0;
 }
 
@@ -148,7 +157,7 @@ const HEAD_R: Record<FlowerId, number> = {
 	forgetmenot: 0.18,
 };
 
-class GroupBuilder {
+export class GroupBuilder {
 	P: number[] = [];
 	N: number[] = [];
 	C: number[] = [];
@@ -173,7 +182,7 @@ class GroupBuilder {
 	}
 }
 
-function frameFor(t: V3): { a: V3; b: V3 } {
+export function frameFor(t: V3): { a: V3; b: V3 } {
 	const ref = Math.abs(t.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
 	let ax = t.y * ref.z - t.z * ref.y;
 	let ay = t.z * ref.x - t.x * ref.z;
@@ -188,7 +197,7 @@ function frameFor(t: V3): { a: V3; b: V3 } {
 	};
 }
 
-function tube(
+export function tube(
 	g: GroupBuilder,
 	curve: (t: number) => V3,
 	tangent: (t: number) => V3,
@@ -345,7 +354,8 @@ export function densityFor(cols: number): number {
 	return Math.round(Math.max(0.0095, Math.min(0.03, 2.6 / Math.max(40, cols))) * 1e4) / 1e4;
 }
 
-export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON): Scene3 {
+export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress0?: Dress): Scene3 {
+	const dress = cleanDress(dress0) ?? {};
 	const seed = seedFromFlowers(flowers);
 	const rng = mulberry32(seed);
 	const n = flowers.length;
@@ -413,7 +423,7 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		// ones at the rim don't turn edge-on.
 		ay = ay / al0 + (FLAT.has(f.id) ? 0.95 : 0.4);
 		azz /= al0;
-		if (f.id === 'lavender') {
+		if (f.id === 'lavender' || f.custom?.form === 'spike') {
 			ax *= 0.3;
 			azz *= 0.3;
 			ay = 1;
@@ -434,8 +444,8 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		const colors = f.custom ? customColors(f.custom) : resolveFlowerColors(f.id, f.color);
 		// Slight per-bloom value shift so repeated colours read as separate flowers.
 		const vshift = 0.86 + rng() * 0.2;
-		const palette = new Int32Array(SLOT_COUNT);
-		for (let s = 0; s < SLOT_COUNT; s++) palette[s] = scaleRgb(hexToInt(colors[s]), s <= 2 || s === 8 ? vshift : 1);
+		const palette = new Int32Array(Math.max(SLOT_COUNT, colors.length));
+		for (let s = 0; s < palette.length; s++) palette[s] = scaleRgb(hexToInt(colors[s] ?? colors[1]), s <= 2 || s >= 8 ? vshift : 1);
 		const size = SIZE[f.id] * (0.94 + rng() * 0.12) * (hand?.s ?? 1);
 		insts.push({ id: f.id, color: f.color, mesh, base, m, size, stem: i, palette });
 
@@ -504,11 +514,14 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		groups.push(lg.done(KIND_LEAF, -1, o, 0));
 	}
 
-	// Ribbon: a band around the tie, a bow, and two tails.
-	{
+	// Ribbon: a band around the tie, a bow, and two tails (style from the dress).
+	const R = 0.05;
+	const bowStyle = dress.bow ?? 'classic';
+	if (bowStyle !== 'none') {
 		const g = new GroupBuilder();
-		const R = 0.05;
 		const h = 0.05;
+		const TAIL_MID = dress.bow2 ? hexToInt(dress.bow2) : RIBBON_MID;
+		const TAIL_HI = dress.bow2 ? scaleRgb(hexToInt(dress.bow2), 1.18) : RIBBON_HI;
 		const ringN = Math.max(16, Math.ceil((TAU * R) / sp));
 		const hN = Math.max(3, Math.ceil(h / sp));
 		for (let i = 0; i < ringN; i++) {
@@ -518,17 +531,18 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 				g.push(Math.sin(a) * R, y, Math.cos(a) * R, Math.sin(a), 0, Math.cos(a), j === 0 || j === hN ? RIBBON_HI : RIBBON_MID, 1);
 			}
 		}
-		const loop = (side: number) => (t: number): V3 => {
+		const loop = (side: number, w: number, hh: number, tilt: number, dz = 0) => (t: number): V3 => {
 			const a = t * TAU;
+			const x = side * (w * (1 - Math.cos(a))) * 1.1;
 			return {
-				x: side * (0.06 * (1 - Math.cos(a))) * 1.1,
-				y: tie.y + 0.035 * Math.sin(a),
-				z: R + 0.012 + 0.015 * (1 - Math.cos(a)) * 0.5,
+				x,
+				y: tie.y + hh * Math.sin(a) + tilt * Math.abs(x),
+				z: R + 0.012 + dz + 0.015 * (1 - Math.cos(a)) * 0.5,
 			};
 		};
-		const tail = (side: number) => (t: number): V3 => ({
-			x: side * (0.01 + 0.06 * t),
-			y: tie.y - 0.13 * t,
+		const tail = (side: number, len: number, spread: number) => (t: number): V3 => ({
+			x: side * (0.01 + spread * t),
+			y: tie.y - len * t,
 			z: R + 0.015 + 0.01 * Math.sin(t * 3),
 		});
 		const tg = (c: (t: number) => V3) => (t: number): V3 => {
@@ -537,13 +551,34 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			const l = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) || 1;
 			return { x: (b.x - a.x) / l, y: (b.y - a.y) / l, z: (b.z - a.z) / l };
 		};
+		const loops: [number, number, number, number, number][] = // w, h, tilt, radius, dz
+			bowStyle === 'classic'
+				? [[0.06, 0.035, 0, 0.011, 0]]
+				: bowStyle === 'big'
+					? [[0.095, 0.055, 0, 0.014, 0]]
+					: bowStyle === 'double'
+						? [[0.065, 0.032, -0.1, 0.011, 0], [0.045, 0.026, 0.55, 0.009, 0.01]]
+						: [];
+		const tails: [number, number, number] | null = // length, spread, radius
+			bowStyle === 'classic' || bowStyle === 'double'
+				? [0.13, 0.06, 0.009]
+				: bowStyle === 'big'
+					? [0.2, 0.08, 0.011]
+					: bowStyle === 'knot'
+						? [0.24, 0.05, 0.01]
+						: null;
 		for (const side of [-1, 1]) {
-			const c = loop(side);
-			tube(g, c, tg(c), 0.3, () => 0.011, sp, 5, () => RIBBON_MID);
-			const tc = tail(side);
-			tube(g, tc, tg(tc), 0.15, () => 0.009, sp, 4, () => RIBBON_MID);
+			for (const [w, hh, tilt, rad, dz] of loops) {
+				const c = loop(side, w, hh, tilt, dz);
+				tube(g, c, tg(c), w * 5, () => rad, sp, 5, () => RIBBON_MID);
+			}
+			if (tails) {
+				const tc = tail(side, tails[0], tails[1]);
+				tube(g, tc, tg(tc), tails[0] + 0.02, () => tails[2], sp, 4, () => TAIL_MID);
+			}
 		}
 		// Knot.
+		const kr = bowStyle === 'knot' ? 0.024 : bowStyle === 'big' ? 0.022 : 0.018;
 		const m = 24;
 		for (let q = 0; q < m; q++) {
 			const yq = 1 - (2 * (q + 0.5)) / m;
@@ -551,9 +586,95 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			const a = q * GOLDEN;
 			const nx = rq * Math.sin(a);
 			const nz = rq * Math.cos(a);
-			g.push(nx * 0.018, tie.y + yq * 0.018, R + 0.016 + nz * 0.018, nx, yq, nz, RIBBON_HI, 1);
+			g.push(nx * kr, tie.y + yq * kr, R + 0.016 + nz * kr, nx, yq, nz, TAIL_HI, 1);
+		}
+		// A hand-drawn bow: the sketch becomes a puffy ribbon sheet on the knot.
+		if (bowStyle === 'drawn' && dress.drawn) {
+			const d = dress.drawn;
+			const n = d.strokes.length;
+			const strokes = d.mirror ? [...d.strokes, ...d.strokes.map((st) => st.map((v, i) => (i % 2 ? v : PAD_MAX - v)))] : d.strokes;
+			const mk = sketchMask(0, strokes);
+			const W = 0.13;
+			const step = Math.max(0.02, (sp * 1.05) / W);
+			const inkRgb = d.ink.map(hexToInt);
+			for (let y = -1; y <= 1; y += step) {
+				for (let x = -1; x <= 1; x += step) {
+					const v = sketchMaskAt(mk, x, y);
+					if (!v) continue;
+					const e = step * 1.2;
+					const edge = !(sketchMaskAt(mk, x + e, y) && sketchMaskAt(mk, x - e, y) && sketchMaskAt(mk, x, y + e) && sketchMaskAt(mk, x, y - e));
+					const r2 = x * x + y * y;
+					const puff = 0.024 * Math.max(0, 1 - r2);
+					const nx = (0.048 * x) / W;
+					const ny = (-0.048 * y) / W;
+					const nl = Math.hypot(nx, ny, 1);
+					const rgb = inkRgb[(v - 1) % n] ?? RIBBON_MID;
+					g.push(x * W, tie.y - y * W, R + 0.02 + puff, nx / nl, ny / nl, 1 / nl, edge ? scaleRgb(rgb, 0.72) : rgb, 1);
+				}
+			}
 		}
 		groups.push(g.done(KIND_RIBBON, -3, tie));
+	}
+
+	// Wrapping paper: a cone pinched at the tie, open at the front.
+	let domeLow = Infinity;
+	for (const f of insts) domeLow = Math.min(domeLow, f.base.y);
+	if (!Number.isFinite(domeLow)) domeLow = 0.7;
+	if (dress.wrap) {
+		const g = new GroupBuilder();
+		const ws = dress.wrap;
+		const base = hexToInt(dress.wrapC ?? WRAP_DEFAULT_COLOR[ws]);
+		const dark = scaleRgb(base, 0.82);
+		const light = scaleRgb(base, 1.12);
+		const ink = ws === 'news' ? hexToInt('#6c6a66') : hexToInt('#ffffff');
+		const yb = -0.03;
+		const yTop = tie.y + Math.max(0.12, (domeLow - tie.y) * 0.8);
+		const rT = Math.max(0.14, Rh * 0.85 + 0.06);
+		const rAt = (y: number) => {
+			if (y <= tie.y) return 0.048 + (0.075 - 0.048) * ((tie.y - y) / (tie.y - yb));
+			const t = (y - tie.y) / (yTop - tie.y);
+			return 0.048 + (rT - 0.048) * Math.pow(t, 0.85);
+		};
+		const rows = Math.max(8, Math.ceil((yTop + 0.06 - yb) / (sp * 0.9)));
+		for (let j = 0; j <= rows; j++) {
+			const y = yb + ((yTop + 0.06 - yb) * j) / rows;
+			const r = rAt(Math.min(y, yTop + 0.06));
+			const t = y <= tie.y ? 0 : Math.min(1, (y - tie.y) / (yTop - tie.y));
+			const open = 0.25 + 0.55 * t;
+			const around = Math.max(10, Math.ceil((TAU * r) / sp));
+			const dr = (rAt(Math.min(yTop, y + 0.01)) - rAt(Math.max(yb, y - 0.01))) / 0.02;
+			for (let i = 0; i < around; i++) {
+				const a = -Math.PI + (i / around) * TAU;
+				if (y > tie.y + 0.03 && Math.abs(a) < open) continue;
+				// Rim: wavy tissue, scalloped lace, crisp kraft.
+				const rim = ws === 'lace' ? 0.025 * Math.abs(Math.sin(a * 9)) : ws === 'paper' || ws === 'dots' ? 0.03 * Math.sin(a * 5 + 1) : 0.012 * Math.sin(a * 3);
+				if (y > yTop + rim) continue;
+				const u = a * r;
+				let rgb = base;
+				if (ws === 'kraft') rgb = Math.floor(u / 0.018) % 2 ? dark : base;
+				else if (ws === 'paper') rgb = Math.abs(((u * 0.7 + y) / 0.09) % 1) < 0.12 ? light : base;
+				else if (ws === 'dots') {
+					const gu = u / 0.05 - Math.round(u / 0.05);
+					const gy = y / 0.05 - Math.round(y / 0.05);
+					rgb = gu * gu + gy * gy < 0.07 ? ink : base;
+				} else if (ws === 'lace') {
+					const gu = u / 0.03 - Math.round(u / 0.03);
+					const gy = y / 0.03 - Math.round(y / 0.03);
+					if (gu * gu + gy * gy < 0.05 && y > tie.y + 0.04) continue;
+					rgb = y > yTop - 0.03 ? light : base;
+				} else if (ws === 'news') {
+					const band = (y / 0.016) % 1;
+					const col = Math.floor(u / 0.09);
+					rgb = band < 0.45 && Math.abs((u / 0.09) % 1) > 0.1 && (col + Math.floor(y / 0.016)) % 7 !== 0 ? ink : base;
+				}
+				if (y < tie.y + 0.02 && y > tie.y - 0.03) rgb = dark;
+				const sx = Math.sin(a);
+				const sz = Math.cos(a);
+				const nl = Math.hypot(1, dr) || 1;
+				g.push(sx * r, y, sz * r, sx / nl, -dr / nl, sz / nl, rgb, Math.max(0, Math.min(1, (y - yb) / (yTop - yb))));
+			}
+		}
+		groups.push(g.done(KIND_WRAP, -4, tie));
 	}
 
 	// Rest-pose bounds of the full bloom for camera fitting.
@@ -579,6 +700,6 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		for (let k = 0; k < g.pos.length; k += stride) bounds.push({ x: g.pos[k], y: g.pos[k + 1], z: g.pos[k + 2] });
 	}
 
-	return { flowers: insts, groups, stems, seed, bounds, headBounds, tie };
+	return { flowers: insts, groups, stems, seed, bounds, headBounds, tie, dome: { c: domeC, rh: Rh, rv: Rv, low: domeLow }, band: R };
 }
 

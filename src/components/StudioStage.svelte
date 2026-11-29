@@ -22,7 +22,8 @@
 	import { AUTO_YAW_SPEED, GROW_DURATION, GROW_SKIP, prefersReducedMotion, SLOW_YAW_SPEED, stageGrid } from '../lib/motion';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
 	import { DEFAULT_RIBBON, type RibbonId } from '../lib/ribbon';
-	import { pickFlower, renderBouquet as renderBouquet3d } from '../lib/render';
+	import { pickDeco, pickFlower, renderBouquet as renderBouquet3d } from '../lib/render';
+	import type { Deco, Dress } from '../lib/dress';
 	import { pickFlowerRetro, renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
 	import type { CritterPlacement, Placement, RenderStyle } from '../lib/types';
 	import { emptyGrid } from '../lib/stems';
@@ -35,6 +36,9 @@
 		ribbon = DEFAULT_RIBBON,
 		bg = '',
 		selected = -1,
+		dress,
+		selectedDeco = -1,
+		topInset = 0,
 		locked = false,
 		handle = $bindable(),
 		anchor,
@@ -43,6 +47,8 @@
 		onscale,
 		ongrown,
 		onrotate,
+		ondeco,
+		ondecomove,
 	}: {
 		flowers: Placement[];
 		critters?: CritterPlacement[];
@@ -52,6 +58,10 @@
 		/** Stage colour, hex without '#'. Empty = classic night. */
 		bg?: string;
 		selected?: number;
+		dress?: Dress;
+		selectedDeco?: number;
+		/** Pixels at the top of the stage covered by the HUD (the inspector stays below it). */
+		topInset?: number;
 		/** Ignore stage gestures (a seed is being dragged in). */
 		locked?: boolean;
 		handle?: StudioHandle;
@@ -62,6 +72,8 @@
 		onscale?: (index: number, factor: number, phase: MovePhase) => void;
 		ongrown?: () => void;
 		onrotate?: (on: boolean) => void;
+		ondeco?: (index: number) => void;
+		ondecomove?: (index: number, d: Deco, phase: MovePhase) => void;
 	} = $props();
 
 	const look = $derived(styleOf(renderStyle));
@@ -93,6 +105,7 @@
 	let sized = '';
 	let cellWorld = 0.01;
 	let heads: { cx: number; cy: number; depth: number }[] = [];
+	let decoHeads: { cx: number; cy: number; depth: number }[] = [];
 	const blooms = new Map<number, number>();
 	let cursor = $state<'grab' | 'grabbing' | 'pointer' | 'move'>('grab');
 
@@ -207,9 +220,9 @@
 			growth = Math.min(1, growth + dt / GROW_DURATION);
 			if (growth >= 1) finishGrow();
 		}
-		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch') {
+		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove') {
 			yaw += vel * dt;
-			if (autoRotate && selected < 0) {
+			if (autoRotate && selected < 0 && selectedDeco < 0) {
 				const target = reduced ? SLOW_YAW_SPEED : AUTO_YAW_SPEED;
 				vel += (target - vel) * Math.min(1, dt * 2.2);
 			} else {
@@ -240,18 +253,21 @@
 			complete: growth >= 1,
 			yaw,
 			time,
-			sway: !reduced && gesture?.kind !== 'move',
+			sway: !reduced && gesture?.kind !== 'move' && gesture?.kind !== 'dmove',
 			particles: !reduced,
 			cols,
 			rows,
 			ribbon,
+			dress,
 			selected: selected >= 0 ? selected : undefined,
-			holdCamera: gesture?.kind === 'move' || gesture?.kind === 'pinch',
+			selectedDeco: selectedDeco >= 0 ? selectedDeco : undefined,
+			holdCamera: gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove',
 			bloomIn,
 		};
 		const out = look === 'retro' ? renderBouquetRetro(opts) : renderBouquet3d(opts);
 		lastGrid = out.grid;
 		heads = out.heads;
+		decoHeads = (out as { decoHeads?: typeof decoHeads }).decoHeads ?? [];
 		cellWorld = out.cellWorld;
 		drewOnce = true;
 		const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1);
@@ -259,10 +275,19 @@
 		else drawGridFast(ctx, out.grid, '', metrics, 1, dpr, tone);
 
 		if (anchor) {
-			const h = selected >= 0 ? heads[selected] : undefined;
+			const h = selected >= 0 ? heads[selected] : selectedDeco >= 0 ? decoHeads[selectedDeco] : undefined;
 			if (h && h.cx > -50) {
-				const x = canvasLeft + metrics.padX + (h.cx + 0.5) * metrics.charW;
+				let x = canvasLeft + metrics.padX + (h.cx + 0.5) * metrics.charW;
 				const y = canvasTop + metrics.padY + (h.cy + 0.5) * metrics.lineHeight;
+				// Keep the card on screen and clear of the top bar: flip it under
+				// the head when there is no room above.
+				const card = anchor.firstElementChild as HTMLElement | null;
+				const ch = card?.offsetHeight ?? 0;
+				const cw = card?.offsetWidth ?? 0;
+				const W = host?.clientWidth ?? 0;
+				const flip = ch > 0 && y - ch - 30 < topInset;
+				if (cw && W) x = Math.max(cw / 2 + 6, Math.min(W - cw / 2 - 6, x));
+				if (anchor.dataset.flip !== (flip ? '1' : '0')) anchor.dataset.flip = flip ? '1' : '0';
 				anchor.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
 				anchor.style.visibility = 'visible';
 			} else anchor.style.visibility = 'hidden';
@@ -280,7 +305,8 @@
 	type Gesture =
 		| { kind: 'spin'; lastX: number; lastT: number; moved: boolean }
 		| { kind: 'move'; index: number; x0: number; y0: number; t0: FlowerTransform; yaw: number; moved: boolean }
-		| { kind: 'pinch'; index: number; d0: number; last: number };
+		| { kind: 'pinch'; index: number; d0: number; last: number }
+		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; moved: boolean };
 	let gesture: Gesture | null = null;
 	const pointers = new Map<number, { x: number; y: number }>();
 
@@ -303,6 +329,12 @@
 		return pickFlower(c.col, c.row, radius);
 	}
 
+	function pickD(x: number, y: number): number {
+		const c = cellAt(x, y);
+		if (!c || look === 'retro' || !dress?.deco?.length) return -1;
+		return pickDeco(c.col, c.row, 1);
+	}
+
 	function onPointerDown(e: PointerEvent) {
 		if (locked || (e.pointerType === 'mouse' && e.button !== 0)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -317,6 +349,14 @@
 		if (pointers.size > 1) return;
 		if (growth < 1) {
 			advance();
+			return;
+		}
+		const dhit = pickD(e.clientX, e.clientY);
+		if (dhit >= 0 && dress?.deco?.[dhit]) {
+			if (dhit !== selectedDeco) ondeco?.(dhit);
+			gesture = { kind: 'dmove', index: dhit, x0: e.clientX, y0: e.clientY, d0: { ...dress.deco[dhit] }, yaw, moved: false };
+			vel = 0;
+			cursor = 'move';
 			return;
 		}
 		const hit = pick(e.clientX, e.clientY);
@@ -361,6 +401,32 @@
 			gesture.lastT = now;
 			return;
 		}
+		if (gesture.kind === 'dmove') {
+			const r = canvas?.getBoundingClientRect();
+			if (!r || !metrics) return;
+			const sx = r.width / metrics.width;
+			const dCols = (e.clientX - gesture.x0) / sx / metrics.charW;
+			const dRows = (e.clientY - gesture.y0) / sx / metrics.lineHeight;
+			if (!gesture.moved && Math.hypot(e.clientX - gesture.x0, e.clientY - gesture.y0) < 4) return;
+			if (!gesture.moved) {
+				gesture.moved = true;
+				ondecomove?.(gesture.index, gesture.d0, 'start');
+			}
+			const right = dCols * cellWorld;
+			const up = (-dRows * cellWorld) / 0.55;
+			const d = gesture.d0;
+			ondecomove?.(
+				gesture.index,
+				{
+					...d,
+					x: clamp((d.x ?? 0) + right * Math.cos(gesture.yaw), -0.8, 0.8),
+					z: clamp((d.z ?? 0) + right * Math.sin(gesture.yaw), -0.8, 0.8),
+					y: clamp((d.y ?? 0) + up, -0.8, 0.8),
+				},
+				'move',
+			);
+			return;
+		}
 		// Move a flower: screen delta → world offset along the camera's right/up axes.
 		const r = canvas?.getBoundingClientRect();
 		if (!r || !metrics) return;
@@ -389,7 +455,7 @@
 		const now = performance.now();
 		if (now - hoverAt < 60) return;
 		hoverAt = now;
-		cursor = pick(x, y) >= 0 ? 'pointer' : 'grab';
+		cursor = pickD(x, y) >= 0 || pick(x, y) >= 0 ? 'pointer' : 'grab';
 	}
 
 	function onPointerUp(e: PointerEvent) {
@@ -410,7 +476,9 @@
 		}
 		gesture = null;
 		cursor = 'grab';
-		if (g.kind === 'move') {
+		if (g.kind === 'dmove') {
+			if (g.moved) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0, 'end');
+		} else if (g.kind === 'move') {
 			if (g.moved) onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
 		} else if (!g.moved) {
 			onselect?.(-1);
@@ -419,6 +487,12 @@
 
 	let wheelTimer = 0;
 	function onWheel(e: WheelEvent) {
+		if (selectedDeco >= 0 && !locked && dress?.deco?.[selectedDeco]) {
+			e.preventDefault();
+			const d = dress.deco[selectedDeco];
+			ondecomove?.(selectedDeco, { ...d, s: clamp((d.s ?? 1) * Math.exp(-e.deltaY * 0.0016), 0.5, 2) }, 'move');
+			return;
+		}
 		if (selected < 0 || locked) return;
 		e.preventDefault();
 		if (!wheelTimer) onscale?.(selected, 1, 'start');

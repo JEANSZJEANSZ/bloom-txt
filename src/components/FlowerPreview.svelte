@@ -22,14 +22,44 @@
 
 	const look = $derived(styleOf(renderStyle));
 	let canvas: HTMLCanvasElement | undefined = $state();
+	let host: HTMLDivElement | undefined = $state();
 	let ready = $state(false);
 	let raf = 0;
 	let yaw = 0.35;
 	let last = 0;
+	/**
+	 * Still frames are kept as an image: a static <canvas> can be wiped by the
+	 * browser (GPU switch, sleep/wake, memory pressure) and nothing would ever
+	 * repaint it, which showed up as blank black seed packets.
+	 */
+	let snap = $state('');
+	let snapUrl = '';
+	let snapSeq = 0;
+	let drewSize = '';
+	let cssW = $state('');
 
 	$effect(() => {
 		waitForFonts().then(() => (ready = true));
 	});
+
+	function snapshot() {
+		const c = canvas;
+		if (!c || !c.width || typeof c.toBlob !== 'function') return;
+		const seq = ++snapSeq;
+		c.toBlob((b) => {
+			if (!b || seq !== snapSeq) return;
+			const url = URL.createObjectURL(b);
+			if (snapUrl) URL.revokeObjectURL(snapUrl);
+			snapUrl = url;
+			snap = url;
+		});
+	}
+
+	/** Re-render the still (and refresh its snapshot). */
+	function refresh() {
+		drewSize = '';
+		draw();
+	}
 
 	function draw() {
 		const c = canvas;
@@ -66,12 +96,19 @@
 		};
 		const tone = stageBg(bg);
 		if (retro) drawGrid(ctx, renderBouquetRetro(opts).grid, '', m, 1, tone);
-		else drawGridFast(ctx, renderBouquet3d(opts).grid, '', m, 1, dpr, tone);
+		else drawGridFast(ctx, renderBouquet3d({ ...opts, pick: false }).grid, '', m, 1, dpr, tone);
+		drewSize = `${c.width}x${c.height}`;
+		cssW = c.style.width;
+		if (!spin) snapshot();
 	}
 
 	function loop(ts: number) {
 		raf = 0;
-		if (!spin) return;
+		if (!spin) {
+			// Settle on a still frame (and its snapshot) when the spin stops.
+			draw();
+			return;
+		}
 		raf = requestAnimationFrame(loop);
 		if (ts - last < 40) return;
 		const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0.04;
@@ -94,12 +131,47 @@
 		}
 	});
 
+	$effect(() => {
+		const c = canvas;
+		const h = host;
+		if (!c || !h) return;
+		// Repaint whenever the browser may have dropped the canvas, or the
+		// packet scrolls back into view / changes size.
+		const onRestore = () => refresh();
+		c.addEventListener('contextrestored', onRestore);
+		const io = new IntersectionObserver((es) => {
+			if (es.some((e) => e.isIntersecting) && (!snap || drewSize !== `${c.width}x${c.height}`)) refresh();
+		});
+		io.observe(h);
+		const ro = new ResizeObserver(() => {
+			if (c.width && drewSize !== `${c.width}x${c.height}`) refresh();
+		});
+		ro.observe(h);
+		const onVis = () => {
+			if (!document.hidden && !snap) refresh();
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			c.removeEventListener('contextrestored', onRestore);
+			io.disconnect();
+			ro.disconnect();
+			document.removeEventListener('visibilitychange', onVis);
+		};
+	});
+
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf);
+		snapSeq++;
+		if (snapUrl) URL.revokeObjectURL(snapUrl);
 	});
 </script>
 
-<div class="fp" role="img" aria-label={label}><canvas bind:this={canvas} aria-hidden="true"></canvas></div>
+<div class="fp" role="img" aria-label={label} bind:this={host}>
+	<canvas bind:this={canvas} aria-hidden="true" class:off={!spin && !!snap}></canvas>
+	{#if snap && !spin}
+		<img src={snap} alt="" aria-hidden="true" draggable="false" style:width={cssW} />
+	{/if}
+</div>
 
 <style>
 	.fp {
@@ -107,9 +179,19 @@
 		place-items: center;
 		line-height: 0;
 	}
-	canvas {
+	.fp {
+		position: relative;
+	}
+	canvas,
+	img {
 		max-width: 100%;
 		height: auto;
 		display: block;
+		grid-area: 1 / 1;
+		pointer-events: none;
+		user-select: none;
+	}
+	canvas.off {
+		visibility: hidden;
 	}
 </style>

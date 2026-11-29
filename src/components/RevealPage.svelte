@@ -30,6 +30,7 @@
 	const letter = $derived(gift?.letter);
 	const music = $derived(gift?.music ?? DEFAULT_MUSIC);
 	const ribbon = $derived(gift?.ribbon ?? DEFAULT_RIBBON);
+	const dress = $derived(gift?.dress);
 	let stage = $state<StageHandle | undefined>(undefined);
 	let musicHandle = $state<MusicHandle | undefined>(undefined);
 	let musicOn = $state(false);
@@ -173,6 +174,7 @@
 						renderStyle={gift.style ?? DEFAULT_STYLE}
 						detail={gift.detail ?? DEFAULT_DETAIL}
 						{ribbon}
+						{dress}
 						bg={gift.bg ?? ''}
 						autoGrow={true}
 						note={gift.letter.note}

@@ -1,0 +1,273 @@
+/**
+ * Bouquet "dress": bow style, a hand-drawn bow, wrapping paper and little
+ * decorations (butterflies, gift tag, pearls, charms…). Everything is
+ * optional; a gift without it looks exactly like before.
+ */
+import { compactStrokes, isHex6, PAD_MAX } from './customFlower';
+
+export type BowStyle = 'classic' | 'big' | 'double' | 'knot' | 'drawn' | 'none';
+export const BOW_STYLES: BowStyle[] = ['classic', 'big', 'double', 'knot', 'drawn', 'none'];
+export const BOW_LABEL: Record<BowStyle, string> = {
+	classic: 'Classic',
+	big: 'Big loops',
+	double: 'Double',
+	knot: 'Knot & tails',
+	drawn: 'Drawn',
+	none: 'No bow',
+};
+
+export type WrapStyle = 'none' | 'kraft' | 'paper' | 'dots' | 'lace' | 'news';
+export const WRAP_STYLES: WrapStyle[] = ['none', 'kraft', 'paper', 'dots', 'lace', 'news'];
+export const WRAP_LABEL: Record<WrapStyle, string> = {
+	none: 'None',
+	kraft: 'Kraft',
+	paper: 'Tissue',
+	dots: 'Polka',
+	lace: 'Lace',
+	news: 'Newsprint',
+};
+export const WRAP_DEFAULT_COLOR: Record<WrapStyle, string> = {
+	none: 'ffffff',
+	kraft: 'b98a5a',
+	paper: 'f6c3d5',
+	dots: '8fc8ff',
+	lace: 'f8f3ea',
+	news: 'e9e4d8',
+};
+
+export type DecoId = 'butterfly' | 'tag' | 'streamer' | 'sparkle' | 'pearls' | 'breath' | 'heart' | 'star';
+export const DECO_IDS: DecoId[] = ['butterfly', 'tag', 'streamer', 'sparkle', 'pearls', 'breath', 'heart', 'star'];
+export const DECO_META: Record<DecoId, { name: string; glyph: string; color: string; code: string }> = {
+	butterfly: { name: 'Butterfly', glyph: '}{', color: 'ffb347', code: 'b' },
+	tag: { name: 'Gift tag', glyph: '[≡]', color: 'fff3d6', code: 't' },
+	streamer: { name: 'Streamers', glyph: '§', color: 'ff8ad4', code: 's' },
+	sparkle: { name: 'Sparkles', glyph: '✦', color: 'fff2a8', code: 'k' },
+	pearls: { name: 'Pearls', glyph: 'oOo', color: 'f6f3ec', code: 'p' },
+	breath: { name: "Baby's breath", glyph: '∴', color: 'ffffff', code: 'f' },
+	heart: { name: 'Heart charm', glyph: '♥', color: 'ff4d6d', code: 'h' },
+	star: { name: 'Star charm', glyph: '★', color: 'ffd23d', code: 'r' },
+};
+export const MAX_DECOS = 10;
+export const TAG_MAX = 14;
+export const MAX_BOW_POINTS = 160;
+export const MAX_BOW_STROKES = 10;
+
+export type Deco = {
+	id: DecoId;
+	/** Colour, hex without '#'; missing = the item's default. */
+	c?: string;
+	/** Offset from the item's home spot (world units, ±0.8). */
+	x?: number;
+	y?: number;
+	z?: number;
+	/** Scale 0.5–2. */
+	s?: number;
+	/** Gift tag text. */
+	text?: string;
+};
+
+export type DrawnBow = {
+	/** Pad strokes, flat [x0, y0, …] integers 0..PAD_MAX; pad centre = the knot. */
+	strokes: number[][];
+	/** Per-stroke colour (hex). */
+	ink: string[];
+	/** Mirror left ↔ right. */
+	mirror: boolean;
+};
+
+export type Dress = {
+	bow?: BowStyle;
+	/** Second bow colour (tails + knot), hex. */
+	bow2?: string;
+	drawn?: DrawnBow;
+	wrap?: WrapStyle;
+	wrapC?: string;
+	deco?: Deco[];
+};
+
+const ALPHA = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+const LIM = 0.8;
+
+function num(v: unknown, d: number): number {
+	return typeof v === 'number' && Number.isFinite(v) ? v : d;
+}
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+export function cleanTagText(s: unknown): string {
+	return String(s ?? '')
+		.replace(/\s+/g, ' ')
+		.replace(/[\u0000-\u001f]/g, '')
+		.trim()
+		.slice(0, TAG_MAX);
+}
+
+export function cleanDeco(d: unknown): Deco | null {
+	if (!d || typeof d !== 'object') return null;
+	const r = d as Deco;
+	if (!DECO_IDS.includes(r.id)) return null;
+	const out: Deco = { id: r.id };
+	if (isHex6(r.c) && r.c !== DECO_META[r.id].color) out.c = r.c;
+	const x = clamp(num(r.x, 0), -LIM, LIM);
+	const y = clamp(num(r.y, 0), -LIM, LIM);
+	const z = clamp(num(r.z, 0), -LIM, LIM);
+	const s = clamp(num(r.s, 1), 0.5, 2);
+	if (Math.abs(x) >= 0.005) out.x = Math.round(x * 100) / 100;
+	if (Math.abs(y) >= 0.005) out.y = Math.round(y * 100) / 100;
+	if (Math.abs(z) >= 0.005) out.z = Math.round(z * 100) / 100;
+	if (Math.abs(s - 1) >= 0.005) out.s = Math.round(s * 100) / 100;
+	if (r.id === 'tag') {
+		const t = cleanTagText(r.text);
+		if (t) out.text = t;
+	}
+	return out;
+}
+
+export function cleanDrawnBow(b: unknown): DrawnBow | undefined {
+	if (!b || typeof b !== 'object') return undefined;
+	const r = b as DrawnBow;
+	if (!Array.isArray(r.strokes)) return undefined;
+	const strokes: number[][] = [];
+	const ink: string[] = [];
+	let total = 0;
+	for (let i = 0; i < r.strokes.length && strokes.length < MAX_BOW_STROKES; i++) {
+		const st = r.strokes[i];
+		if (!Array.isArray(st)) continue;
+		const out: number[] = [];
+		for (let k = 0; k + 1 < st.length && total < MAX_BOW_POINTS; k += 2) {
+			out.push(clamp(Math.round(num(st[k], 0)), 0, PAD_MAX), clamp(Math.round(num(st[k + 1], 0)), 0, PAD_MAX));
+			total++;
+		}
+		if (out.length >= 4) {
+			strokes.push(out);
+			ink.push(isHex6(r.ink?.[i]) ? r.ink[i] : 'ff8ad4');
+		}
+	}
+	if (!strokes.length) return undefined;
+	return { strokes, ink, mirror: r.mirror !== false };
+}
+
+/** Canonical dress (defaults dropped); undefined when it is all defaults. */
+export function cleanDress(d: unknown): Dress | undefined {
+	if (!d || typeof d !== 'object') return undefined;
+	const r = d as Dress;
+	const out: Dress = {};
+	if (r.bow && BOW_STYLES.includes(r.bow) && r.bow !== 'classic') out.bow = r.bow;
+	if (isHex6(r.bow2)) out.bow2 = r.bow2;
+	const drawn = cleanDrawnBow(r.drawn);
+	if (drawn) out.drawn = drawn;
+	if (out.bow === 'drawn' && !drawn) delete out.bow;
+	if (r.wrap && WRAP_STYLES.includes(r.wrap) && r.wrap !== 'none') {
+		out.wrap = r.wrap;
+		if (isHex6(r.wrapC) && r.wrapC !== WRAP_DEFAULT_COLOR[r.wrap]) out.wrapC = r.wrapC;
+	}
+	if (Array.isArray(r.deco)) {
+		const deco = r.deco.map(cleanDeco).filter((x): x is Deco => !!x).slice(0, MAX_DECOS);
+		if (deco.length) out.deco = deco;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** Compact payload form (key `w` in the gift payload). */
+export type DressPayload = {
+	b?: string;
+	b2?: string;
+	/** Drawn bow: [strokes, inkIndexChars, palette, mirror 1/0]. */
+	d?: [string, string, string[], number];
+	w?: string;
+	wc?: string;
+	/** Decorations: [code, colour or '', x, y, z (hundredths), scale %, text?]. */
+	x?: (string | number)[][];
+};
+
+function encStrokes(strokes: number[][]): string {
+	return strokes.map((st) => st.map((v) => ALPHA[v & 63]).join('')).join('.');
+}
+
+export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
+	const d = cleanDress(d0);
+	if (!d) return undefined;
+	const p: DressPayload = {};
+	if (d.bow) p.b = d.bow;
+	if (d.bow2) p.b2 = d.bow2;
+	if (d.drawn) {
+		const pal: string[] = [];
+		for (const h of d.drawn.ink) if (!pal.includes(h)) pal.push(h);
+		p.d = [encStrokes(d.drawn.strokes), d.drawn.ink.map((h) => ALPHA[pal.indexOf(h)]).join(''), pal, d.drawn.mirror ? 1 : 0];
+	}
+	if (d.wrap) p.w = d.wrap;
+	if (d.wrapC) p.wc = d.wrapC;
+	if (d.deco) {
+		p.x = d.deco.map((x) => {
+			const row: (string | number)[] = [
+				DECO_META[x.id].code,
+				x.c ?? '',
+				Math.round((x.x ?? 0) * 100),
+				Math.round((x.y ?? 0) * 100),
+				Math.round((x.z ?? 0) * 100),
+				Math.round((x.s ?? 1) * 100),
+			];
+			if (x.text) row.push(x.text);
+			else {
+				const def: (string | number)[] = ['', '', 0, 0, 0, 100];
+				while (row.length > 1 && row[row.length - 1] === def[row.length - 1]) row.pop();
+			}
+			return row;
+		});
+	}
+	return p;
+}
+
+export function decodeDress(p: unknown): Dress | undefined {
+	if (!p || typeof p !== 'object') return undefined;
+	const r = p as DressPayload;
+	const d: Dress = {};
+	if (typeof r.b === 'string') d.bow = r.b as BowStyle;
+	if (typeof r.b2 === 'string') d.bow2 = r.b2;
+	if (Array.isArray(r.d) && typeof r.d[0] === 'string') {
+		const pal = Array.isArray(r.d[2]) ? r.d[2] : [];
+		const ix = typeof r.d[1] === 'string' ? r.d[1] : '';
+		const strokes = r.d[0].split('.').map((s) => {
+			const out: number[] = [];
+			for (const ch of s) {
+				const v = ALPHA.indexOf(ch);
+				if (v >= 0) out.push(v);
+			}
+			return out.length % 2 ? out.slice(0, -1) : out;
+		});
+		d.drawn = { strokes, ink: strokes.map((_, i) => pal[ALPHA.indexOf(ix[i] ?? '0')] ?? 'ff8ad4'), mirror: r.d[3] !== 0 };
+	}
+	if (typeof r.w === 'string') d.wrap = r.w as WrapStyle;
+	if (typeof r.wc === 'string') d.wrapC = r.wc;
+	if (Array.isArray(r.x)) {
+		d.deco = [];
+		for (const row of r.x.slice(0, MAX_DECOS)) {
+			if (!Array.isArray(row)) continue;
+			const id = DECO_IDS.find((k) => DECO_META[k].code === row[0]);
+			if (!id) continue;
+			const n = (i: number, def: number) => (typeof row[i] === 'number' ? (row[i] as number) : def);
+			d.deco.push({
+				id,
+				...(typeof row[1] === 'string' && row[1] ? { c: row[1] } : {}),
+				x: n(2, 0) / 100,
+				y: n(3, 0) / 100,
+				z: n(4, 0) / 100,
+				s: n(5, 100) / 100,
+				...(typeof row[6] === 'string' ? { text: row[6] } : {}),
+			});
+		}
+	}
+	return cleanDress(d);
+}
+
+/** Stable key for caching geometry. */
+export function dressKey(d: Dress | undefined): string {
+	const p = encodeDress(d);
+	return p ? JSON.stringify(p) : '';
+}
+
+/** Raw pointer strokes → compact bow strokes (shares the flower simplifier). */
+export function compactBow(raw: [number, number][][], inks: string[], mirror: boolean): DrawnBow | undefined {
+	const keep: number[] = [];
+	const strokes = compactStrokes(raw, MAX_BOW_POINTS, keep, MAX_BOW_STROKES);
+	return cleanDrawnBow({ strokes, ink: keep.map((i) => inks[i] ?? 'ff8ad4'), mirror });
+}

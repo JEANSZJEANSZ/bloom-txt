@@ -41,13 +41,6 @@
 			<BuilderPage />
 		{/if}
 	</main>
-	{#if route.page !== 'gift'}
-		<footer>
-			<p>
-				Bloom.txt keeps the whole gift in the link — no accounts, no server, just a bouquet that can travel.
-			</p>
-		</footer>
-	{/if}
 </div>
 
 <style>
@@ -75,15 +68,5 @@
 	}
 	main {
 		flex: 1;
-	}
-	footer {
-		text-align: center;
-		padding: 0 1rem 2.6rem;
-		color: var(--ink-soft);
-		font-size: 0.85rem;
-	}
-	footer p {
-		margin: 0 auto;
-		max-width: 32rem;
 	}
 </style>

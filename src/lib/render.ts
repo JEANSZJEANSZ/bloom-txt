@@ -1,4 +1,6 @@
-import { bez, bezTangent, buildScene3, densityFor, KIND_FLOWER, KIND_LEAF, KIND_RIBBON, KIND_STEM, type Scene3 } from './bouquet3d';
+import { bez, bezTangent, buildScene3, densityFor, KIND_DECO, KIND_FLOWER, KIND_LEAF, KIND_RIBBON, KIND_STEM, KIND_WRAP, type Scene3 } from './bouquet3d';
+import { cleanDress, dressKey, type Dress } from './dress';
+import { buildDecos, DECO_SID, type DecoBuild } from './dress3d';
 import { DEFAULT_RIBBON, ribbonOf, type RibbonId } from './ribbon';
 import { customKey } from './customFlower';
 import { crawlAlong, critterFrames, flapFrame, flyerPose } from './critters';
@@ -49,8 +51,20 @@ export type RenderOptions = {
 	animateCritters?: boolean;
 	/** Tied bow colour. Default is the classic pink. */
 	ribbon?: RibbonId;
+	/** Bow style, drawn bow, wrapping paper and decorations. */
+	dress?: Dress;
+	/** Camera tilt in radians (positive looks down from above). Preview only. */
+	pitch?: number;
+	/** Zoom about the grid centre (1 = fitted). */
+	zoom?: number;
+	/** World height to zoom in on (centred in the grid). */
+	zoomAt?: number;
 	/** Index of the selected flower: drawn brighter with an accent outline. */
 	selected?: number;
+	/** Record this frame for stage picking (default true; previews pass false). */
+	pick?: boolean;
+	/** Index of the selected decoration (outlined like a flower). */
+	selectedDeco?: number;
 	/** Keep the previous camera for this grid (no re-fit while dragging a flower). */
 	holdCamera?: boolean;
 	/** Per-flower bloom override (0 = bud, 1 = open), e.g. a freshly added flower. */
@@ -73,6 +87,8 @@ export type RenderResult = {
 	flowerDepth?: Float32Array;
 	/** Projected head centres (grid cells), in flower order. */
 	heads: { cx: number; cy: number; depth: number }[];
+	/** Projected decoration centres (grid cells), in dress.deco order. */
+	decoHeads?: { cx: number; cy: number; depth: number }[];
 	/** Hand-offset world units per grid column near the bouquet centre (rows: divide by aspect). */
 	cellWorld: number;
 };
@@ -223,6 +239,33 @@ const lastPick = { cols: 0, rows: 0, id: new Uint16Array(0) };
  * Which flower is under grid cell (col, row) in the last 3D frame? Looks in a
  * small neighbourhood and returns the most common flower there, or -1.
  */
+/** Which decoration is under grid cell (col, row) in the last 3D frame, or -1. */
+export function pickDeco(col: number, row: number, radius = 1): number {
+	const { cols, rows, id } = lastPick;
+	if (!cols) return -1;
+	const c0 = Math.round(col);
+	const r0 = Math.round(row);
+	const votes = new Map<number, number>();
+	for (let dr = -radius; dr <= radius; dr++) {
+		for (let dc = -radius * 2; dc <= radius * 2; dc++) {
+			const c = c0 + dc;
+			const r = r0 + dr;
+			if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+			const v = id[r * cols + c];
+			if (v >= 2000) votes.set(v, (votes.get(v) ?? 0) + 1 / (1 + Math.abs(dr) + Math.abs(dc) * 0.5));
+		}
+	}
+	let best = -1;
+	let bw = 0;
+	for (const [v, w] of votes) {
+		if (w > bw) {
+			bw = w;
+			best = v - 2000;
+		}
+	}
+	return best;
+}
+
 export function pickFlower(col: number, row: number, radius = 2): number {
 	const { cols, rows, id } = lastPick;
 	if (!cols) return -1;
@@ -253,7 +296,7 @@ export function pickFlower(col: number, row: number, radius = 2): number {
 }
 const particleCache = new Map<number, Particle[]>();
 
-const sceneKeyByArray = new WeakMap<Placement[], { sp: number; ribbon: RibbonId; key: string }>();
+const sceneKeyByArray = new WeakMap<Placement[], { sp: number; ribbon: RibbonId; dk: string; key: string }>();
 
 /** Everything about a placement that changes its geometry. */
 export function flowerKey(f: Placement): string {
@@ -263,22 +306,58 @@ export function flowerKey(f: Placement): string {
 	return k;
 }
 
-function sceneFor(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON): { scene: Scene3; key: string } {
+/** The parts of the dress that live in the cached scene (decorations are built separately). */
+function bodyDress(d: Dress | undefined): Dress | undefined {
+	if (!d) return undefined;
+	const { deco: _deco, ...rest } = d;
+	void _deco;
+	return cleanDress(rest);
+}
+
+const dressKeyCache = new WeakMap<object, { body: string; deco: string; clean: Dress | undefined }>();
+function dressKeys(d: Dress | undefined): { body: string; deco: string; clean: Dress | undefined } {
+	if (!d) return { body: '', deco: '', clean: undefined };
+	let hit = dressKeyCache.get(d);
+	if (!hit) {
+		const clean = cleanDress(d);
+		hit = { body: dressKey(bodyDress(clean)), deco: clean?.deco ? JSON.stringify(clean.deco) : '', clean };
+		dressKeyCache.set(d, hit);
+	}
+	return hit;
+}
+
+function sceneFor(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress?: Dress): { scene: Scene3; key: string } {
 	const bow = ribbonOf(ribbon);
+	const dk = dressKeys(dress);
 	const memo = sceneKeyByArray.get(flowers);
 	let key: string;
-	if (memo && memo.sp === sp && memo.ribbon === bow) key = memo.key;
+	if (memo && memo.sp === sp && memo.ribbon === bow && memo.dk === dk.body) key = memo.key;
 	else {
-		key = `${sp}|${bow}|${flowers.map(flowerKey).join(',')}`;
-		sceneKeyByArray.set(flowers, { sp, ribbon: bow, key });
+		key = `${sp}|${bow}|${dk.body}|${flowers.map(flowerKey).join(',')}`;
+		sceneKeyByArray.set(flowers, { sp, ribbon: bow, dk: dk.body, key });
 	}
 	let scene = sceneCache.get(key);
 	if (!scene) {
-		scene = buildScene3(flowers, sp, bow);
+		scene = buildScene3(flowers, sp, bow, bodyDress(dk.clean));
 		if (sceneCache.size > 16) sceneCache.clear();
 		sceneCache.set(key, scene);
 	}
 	return { scene, key };
+}
+
+const decoCache = new Map<string, DecoBuild>();
+const NO_DECOS: DecoBuild = { groups: [], overlays: [], homes: [] };
+function decosFor(scene: Scene3, sceneKey: string, sp: number, dress?: Dress): DecoBuild {
+	const dk = dressKeys(dress);
+	if (!dk.clean?.deco) return NO_DECOS;
+	const key = `${sceneKey}#${dk.deco}`;
+	let hit = decoCache.get(key);
+	if (!hit) {
+		hit = buildDecos(scene, dk.clean.deco, sp);
+		if (decoCache.size > 12) decoCache.clear();
+		decoCache.set(key, hit);
+	}
+	return hit;
 }
 
 /* ------------------------------------------------------- shading / glyphs */
@@ -391,7 +470,7 @@ function getBuffers(n: number): Buffers {
 	return buffers;
 }
 
-const KIND_NAMES: Cell['kind'][] = ['stem', 'leaf', 'flower', 'stem', 'leaf'];
+const KIND_NAMES: Cell['kind'][] = ['stem', 'leaf', 'flower', 'stem', 'leaf', 'leaf', 'flower'];
 
 /* --------------------------------------------------------- 2D overlays */
 
@@ -564,7 +643,8 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const rows = opts.rows ?? ROWS;
 	const flowers = opts.flowers;
 	const sp = opts.fill && opts.fill < 0.1 ? opts.fill : densityFor(cols) * (opts.focus ? 0.46 : 1);
-	const { scene, key } = sceneFor(flowers, sp, ribbonOf(opts.ribbon));
+	const { scene, key } = sceneFor(flowers, sp, ribbonOf(opts.ribbon), opts.dress);
+	const decos = decosFor(scene, key, sp, opts.dress);
 	const plan = planBloom(flowers);
 	const total = totalTicksFor(flowers);
 	const g = opts.complete ? 1 : opts.growth !== undefined ? clamp01(opts.growth) : total ? clamp01((opts.tick ?? 0) / total) : 0;
@@ -596,10 +676,30 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const KIND = buf.kind;
 	const cy = Math.cos(yaw);
 	const sy = Math.sin(yaw);
-	const scale = cam.scale;
-	const sAsp = cam.scale * cam.aspect;
-	const ox = cam.originX;
-	const oy = cam.originY;
+	const zoom = opts.zoom && opts.zoom > 0 ? opts.zoom : 1;
+	const scale = cam.scale * zoom;
+	const sAsp = cam.scale * cam.aspect * zoom;
+	// Zoom about the grid centre, or about a world height (`zoomAt`) brought to the centre.
+	const zpx = opts.zoomAt !== undefined ? cam.originX : cols / 2;
+	const zpy = opts.zoomAt !== undefined ? cam.originY - opts.zoomAt * (CAM_FOCAL / cam.camZ) * cam.scale * cam.aspect : rows / 2;
+	const ox = cols / 2 + (cam.originX - zpx) * zoom;
+	const oy = rows / 2 + (cam.originY - zpy) * zoom;
+	// Optional camera tilt (preview only): rotate about the heads' mid height.
+	const pitch = opts.pitch ?? 0;
+	const pitchOn = pitch !== 0;
+	const cpz = Math.cos(pitch);
+	const spz = Math.sin(pitch);
+	let pivotY = 0;
+	if (pitchOn) {
+		const hb = scene.headBounds.length ? scene.headBounds : scene.bounds;
+		let lo = Infinity;
+		let hi = -Infinity;
+		for (const p of hb) {
+			if (p.y < lo) lo = p.y;
+			if (p.y > hi) hi = p.y;
+		}
+		pivotY = Number.isFinite(lo) ? (lo + hi) / 2 : 0;
+	}
 	const camZ = cam.camZ;
 	const n = scene.flowers.length;
 	const nStems = Math.max(1, n);
@@ -645,7 +745,12 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			wz += swayZ[si];
 		}
 		const vx = wx * cy + wz * sy;
-		const vz = -wx * sy + wz * cy;
+		let vz = -wx * sy + wz * cy;
+		if (pitchOn) {
+			const dy = wy - pivotY;
+			wy = pivotY + dy * cpz - vz * spz;
+			vz = dy * spz + vz * cpz;
+		}
 		const zc = camZ - vz;
 		if (zc < 0.55) return;
 		const persp = CAM_FOCAL / zc;
@@ -654,8 +759,9 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const col0 = Math.floor(fx);
 		// Flowers also cover the two nearest rows so hanging petals form a solid
 		// surface; stems stay 2×1 so the bunch does not get any fatter.
-		const row0 = kind === KIND_FLOWER ? Math.floor(fy) : Math.round(fy);
-		const row1 = kind === KIND_FLOWER ? row0 + 1 : row0;
+		const solid = kind === KIND_FLOWER || kind >= KIND_WRAP;
+		const row0 = solid ? Math.floor(fy) : Math.round(fy);
+		const row1 = solid ? row0 + 1 : row0;
 		if (col0 < -1 || row0 >= rows || row1 < 0 || col0 >= cols) return;
 		const depth = vz + bias;
 		// Front-surface resolve: every sample within SURF_EPS of a cell's
@@ -671,6 +777,11 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		let mx = nx * cy + nz * sy;
 		let my = ny;
 		let mz = -nx * sy + nz * cy;
+		if (pitchOn) {
+			const t = my * cpz - mz * spz;
+			mz = my * spz + mz * cpz;
+			my = t;
+		}
 		if (mz < 0) {
 			mx = -mx;
 			my = -my;
@@ -727,6 +838,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const C = grp.rgb;
 		const o = grp.origin;
 		const count = A.length;
+		const sid = grp.sid ?? 1000 + grp.kind;
 		for (let i = 0; i < count; i++) {
 			if (A[i] > limit) continue;
 			const k = i * 3;
@@ -738,7 +850,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 				y = o.y + (y - o.y) * unfurl;
 				z = o.z + (z - o.z) * unfurl;
 			}
-			splat(x, y, z, Nn[k], Nn[k + 1], Nn[k + 2], C[i], grp.kind, 0, 1, 1000 + grp.kind);
+			splat(x, y, z, Nn[k], Nn[k + 1], Nn[k + 2], C[i], grp.kind, 0, 1, sid);
 		}
 	};
 	const layers = opts._layers ?? 'all';
@@ -753,6 +865,10 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const limit = grp.kind === KIND_STEM ? stemProgress(grp.stem, nStems, g) : 1;
 		const unfurl = grp.kind === KIND_RIBBON ? ribbon : 1;
 		splatGroup(grp, limit, unfurl);
+	}
+	if (layers !== 'flowers') {
+		for (const grp of scene.groups) if (grp.kind === KIND_WRAP) splatGroup(grp, 0.2 + baseLeaf, ribbon);
+		for (const grp of decos.groups) splatGroup(grp, 1, ribbon);
 	}
 
 	// Flowers: bud → bloom by blending openness keyframes.
@@ -950,7 +1066,12 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	// Cells → glyphs and shaded colours. Cells just behind a depth edge (or a
 	// different flower) get a dark seam so overlapping heads separate cleanly.
 	const grid = emptyGrid(cols, rows);
-	const selId = opts.selected !== undefined && opts.selected >= 0 && opts.selected < n ? opts.selected + 1 : 0;
+	const selId =
+		opts.selected !== undefined && opts.selected >= 0 && opts.selected < n
+			? opts.selected + 1
+			: opts.selectedDeco !== undefined && opts.selectedDeco >= 0
+				? DECO_SID + opts.selectedDeco
+				: 0;
 	for (let r = 0; r < rows; r++) {
 		const row = grid[r];
 		const base = r * cols;
@@ -987,11 +1108,71 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			row[c] = { ch: RAMP[ri], color: shadeRgbStr(rgb, q), kind: KIND_NAMES[KIND[idx]], rgb: shadedRgb(rgb, q) };
 		}
 	}
-	lastPick.cols = cols;
-	lastPick.rows = rows;
-	if (lastPick.id.length !== N) lastPick.id = new Uint16Array(N);
-	lastPick.id.set(ID.subarray(0, N));
-	for (let i = 0; i < N; i++) if (Z[i] === -Infinity) lastPick.id[i] = 0;
+	const pickOn = opts.pick !== false;
+	if (pickOn) {
+		lastPick.cols = cols;
+		lastPick.rows = rows;
+		if (lastPick.id.length !== N) lastPick.id = new Uint16Array(N);
+		lastPick.id.set(ID.subarray(0, N));
+		for (let i = 0; i < N; i++) if (Z[i] === -Infinity) lastPick.id[i] = 0;
+	}
+
+	// Decoration overlays: gift-tag lettering and twinkling sparkles.
+	if (decos.overlays.length && g > 0.2) {
+		const proj = (px: number, py: number, pz: number) => {
+			let wx = px;
+			let wy = py;
+			let wz = pz;
+			if (swayAmt > 0 && wy > 0) {
+				const si = Math.min(SWAY_N - 1, (wy * swayScale) | 0);
+				wx += swayX[si];
+				wz += swayZ[si];
+			}
+			const vx = wx * cy + wz * sy;
+			let vz = -wx * sy + wz * cy;
+			if (pitchOn) {
+				const dy = wy - pivotY;
+				wy = pivotY + dy * cpz - vz * spz;
+				vz = dy * spz + vz * cpz;
+			}
+			const zc = camZ - vz;
+			if (zc < 0.55) return null;
+			const persp = CAM_FOCAL / zc;
+			return { cx: ox + vx * persp * scale, cy: oy - wy * persp * sAsp, depth: vz };
+		};
+		const mark = (x: number, y: number, v: number) => {
+			const xi = Math.round(x);
+			const yi = Math.round(y);
+			if (pickOn && xi >= 0 && yi >= 0 && xi < cols && yi < rows) lastPick.id[yi * cols + xi] = v;
+		};
+		for (const ov of decos.overlays) {
+			if (ov.kind === 'text') {
+				if (!ov.text) continue;
+				const facing = -ov.normal.x * sy + ov.normal.z * cy;
+				if (facing < 0.3) continue;
+				const pr = proj(ov.at.x, ov.at.y, ov.at.z);
+				if (!pr) continue;
+				const L = ov.text.length;
+				const x0 = Math.round(pr.cx - (L - 1) / 2);
+				const yRow = Math.round(pr.cy);
+				for (let k = 0; k < L; k++) {
+					const ch = ov.text[k];
+					if (ch === ' ') continue;
+					plot(grid, Z, cols, rows, x0 + k, yRow, pr.depth + 0.02, ch, ov.color, 'flower');
+					mark(x0 + k, yRow, DECO_SID + ov.index);
+				}
+			} else {
+				for (let k = 0; k < ov.pts.length; k++) {
+					const p = ov.pts[k];
+					const pr = proj(p.x, p.y, p.z);
+					if (!pr) continue;
+					const tw = 0.5 + 0.5 * Math.sin(time * 4.2 + k * 1.7);
+					const ch = tw > 0.8 ? '*' : tw > 0.4 ? '+' : '.';
+					plot(grid, Z, cols, rows, pr.cx, pr.cy, pr.depth + 0.03, ch, shadeHex(ov.color, 0.75 + 0.35 * tw), 'sparkle');
+				}
+			}
+		}
+	}
 
 	const showStars = opts.stars ?? opts.particles ?? false;
 	if (showStars) drawStars(grid, Z, cols, rows, scene.seed, time);
@@ -1027,9 +1208,18 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		return { cx: ox + vx * persp * scale, cy: oy - f.base.y * persp * sAsp, depth: vz };
 	});
 
+	const decoHeads = decos.groups.map((grp) => {
+		const o = grp.origin;
+		const vx = o.x * cy + o.z * sy;
+		const vz = -o.x * sy + o.z * cy;
+		const persp = CAM_FOCAL / Math.max(0.55, camZ - vz);
+		return { cx: ox + vx * persp * scale, cy: oy - o.y * persp * sAsp, depth: vz };
+	});
+
 	return {
 		grid,
 		heads,
+		decoHeads,
 		cellWorld: 1 / Math.max(1e-3, scale * (CAM_FOCAL / camZ)),
 		tips: scene.flowers.map((f) => ({ x: f.base.x, y: f.base.y, z: f.base.z })),
 		plan,
@@ -1115,7 +1305,7 @@ export function measureStemJoints(opts: RenderOptions): { joints: StemJoint[]; r
 	const cols = opts.cols ?? COLS;
 	const rows = opts.rows ?? ROWS;
 	const sp = opts.fill && opts.fill < 0.1 ? opts.fill : densityFor(cols) * (opts.focus ? 0.46 : 1);
-	const { scene } = sceneFor(opts.flowers, sp, ribbonOf(opts.ribbon));
+	const { scene } = sceneFor(opts.flowers, sp, ribbonOf(opts.ribbon), opts.dress);
 	const yaw = opts.yaw ?? 0;
 	const cam = opts.focus
 		? fitCamera(scene.headBounds.length ? scene.headBounds : scene.bounds, cols, rows, 0, true)

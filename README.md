@@ -86,6 +86,15 @@ https://your-domain.example/?open=1#/gift/<token>
 2. **Letter** — To, From, a short line that prints under the bouquet, a longer message, and a card style (love, birthday, thank you, surprise, just because).
 3. **Share** — copy the gift link. The recipient sees a sealed envelope, taps to open it, and watches the bouquet grow from the stems as it turns (or taps / presses space to skip ahead). Then the letter types itself in. They can also copy the bouquet as plain text or download a PNG.
 
+### Draw your own & dress the bouquet
+
+- **Sketchbook** (✎ Draw your own) — draw petals on the *Petals* tab and the flower's centre on the *Core* tab; every stroke keeps its own ink, and the numbered stroke chips let you select, recolour, or delete one. Pick a **form** — Flat, Rose (layered spiral), Tulip (cup) or Lavender (spike) — and a Rings/Tiers count, or start from the Rose / Lavender / Tulip / Daisy presets. The 3D preview can be paused (button or space), dragged to turn and tilt, and zoomed (wheel, pinch, or +/−; double-click resets).
+- **Bow** — Classic, Big, Double, Knot, None, or *Draw my own bow* (a sketch pad that becomes a puffy 3D bow, optionally mirrored), with a second colour for the tails and knot.
+- **Wrapping** — kraft, tissue, polka dots, lace or newsprint, in any paper colour.
+- **Decorations** — butterflies, a gift tag with your own text, streamers, sparkles, pearls, baby's breath, heart and star charms (up to 10). Tap one on the stage to select it, drag to move, wheel / size slider to scale, ⌂ to reset.
+
+All of this travels in the gift link (compact, optional fields), and links made before these features still open exactly as before.
+
 A draft of the builder is saved in `localStorage` on that browser so a refresh does not lose your work. The gift itself still travels only in the link.
 
 ## Caveats
