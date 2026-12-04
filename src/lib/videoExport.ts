@@ -12,6 +12,7 @@
  * Recorded with canvas.captureStream + MediaRecorder; nothing leaves the device.
  */
 import { drawGrid, drawGridFast, measureGrid, stageBg } from './draw';
+import { CLASSIC_THEME, pageTheme } from './pageTheme';
 import { DEFAULT_RIBBON } from './ribbon';
 import { renderBouquet as render3d } from './render';
 import { renderBouquet as renderRetro } from './renderRetro';
@@ -293,7 +294,10 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 	const hasCard = Boolean(message || toName || fromName);
 	const titleFull = toName ? `For ${toName}` : 'For you';
 	const occ = OCCASION_BY_ID[letter.occasion] ?? OCCASION_BY_ID.love;
-	const tone = stageBg(gift.bg ?? '');
+	// Backdrop-driven page theme, as on the receiver page (null = classic look).
+	const th = pageTheme(gift.bg);
+	const TH = th ?? CLASSIC_THEME;
+	const tone = th ? { ...stageBg(gift.bg ?? ''), flat: true } : stageBg(gift.bg ?? '');
 	const look = styleOf(gift.style);
 	const flowers = gift.flowers ?? [];
 
@@ -364,7 +368,10 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 	/* ---- the page's own moving parts, offscreen ---- */
 	const fieldCv = document.createElement('canvas');
 	let scroll = 0;
-	const field = createField(fieldCv, { manual: { w: VW, h: VH, dpr: Math.min(dpr, 2), scrollY: () => scroll } });
+	const field = createField(fieldCv, {
+		manual: { w: VW, h: VH, dpr: Math.min(dpr, 2), scrollY: () => scroll },
+		colors: () => (th && barT >= 0 ? { ink: th.fgFaint, hot: th.accent, hot2: th.hl } : null),
+	});
 	field.setIntensity(0.85);
 	const fxCv = document.createElement('canvas');
 	const fx = createFx(fxCv, { manual: { w: VW, h: VH, dpr } });
@@ -567,6 +574,30 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		for (let y = step / 2 - 10 * dpr; y < H; y += step) for (let x = 1 * dpr; x < W; x += step) b.fillRect(x, y + 10 * dpr, dpr, dpr);
 	}
 
+	/* ---- themed backdrop page (fades in as the seal breaks) ---- */
+	let bgTh: HTMLCanvasElement | null = null;
+	if (th) {
+		bgTh = document.createElement('canvas');
+		bgTh.width = W;
+		bgTh.height = H;
+		const b = bgTh.getContext('2d')!;
+		b.fillStyle = th.bg;
+		b.fillRect(0, 0, W, H);
+		b.save();
+		b.translate(W / 2, 0);
+		b.scale(1.2 * W, 0.8 * H);
+		const g = b.createRadialGradient(0, 0, 0, 0, 0, 1);
+		g.addColorStop(0, th.bgHi);
+		g.addColorStop(0.6, th.bg);
+		g.addColorStop(1, th.bg);
+		b.fillStyle = g;
+		b.fillRect(-1, 0, 2, 2);
+		b.restore();
+		b.fillStyle = th.dot;
+		const step = 22 * dpr;
+		for (let y = step / 2 - 10 * dpr; y < H; y += step) for (let x = 1 * dpr; x < W; x += step) b.fillRect(x, y + 10 * dpr, dpr, dpr);
+	}
+
 	/* ---- painting ---- */
 	const text = (s: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = 'left', ls = 0, size = 12) => {
 		ctx.font = font;
@@ -578,18 +609,34 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 	};
 
 	const paintStage = () => {
-		ctx.fillStyle = ORANGE;
-		ctx.fillRect(stageX + 6, stageY + 6, stageW, stageH);
-		ctx.fillStyle = tone.css;
-		ctx.fillRect(stageX, stageY, stageW, stageH);
-		ctx.fillStyle = INK;
-		ctx.fillRect(stageX + 3, stageY + 3, stageW - 6, BAR);
-		ctx.strokeStyle = INK;
-		ctx.lineWidth = 3;
-		ctx.strokeRect(stageX + 1.5, stageY + 1.5, stageW - 3, stageH - 3);
+		if (th) {
+			// Themed: the panel is part of the page, a quiet frame only.
+			ctx.fillStyle = tone.css;
+			ctx.fillRect(stageX, stageY, stageW, stageH);
+			ctx.strokeStyle = th.frame;
+			ctx.lineWidth = 1.5;
+			ctx.strokeRect(stageX + 0.75, stageY + 0.75, stageW - 1.5, stageH - 1.5);
+			ctx.setLineDash([3, 3]);
+			ctx.beginPath();
+			ctx.moveTo(stageX + 3, stageY + 3 + BAR);
+			ctx.lineTo(stageX + stageW - 3, stageY + 3 + BAR);
+			ctx.lineWidth = 1;
+			ctx.stroke();
+			ctx.setLineDash([]);
+		} else {
+			ctx.fillStyle = ORANGE;
+			ctx.fillRect(stageX + 6, stageY + 6, stageW, stageH);
+			ctx.fillStyle = tone.css;
+			ctx.fillRect(stageX, stageY, stageW, stageH);
+			ctx.fillStyle = INK;
+			ctx.fillRect(stageX + 3, stageY + 3, stageW - 6, BAR);
+			ctx.strokeStyle = INK;
+			ctx.lineWidth = 3;
+			ctx.strokeRect(stageX + 1.5, stageY + 1.5, stageW - 3, stageH - 3);
+		}
 		// bar: live dot, label, the little view buttons
 		ctx.globalAlpha = Math.floor(sceneT / 0.8) % 2 ? 0.25 : 1;
-		ctx.fillStyle = ORANGE;
+		ctx.fillStyle = TH.accent;
 		ctx.beginPath();
 		ctx.arc(stageX + 3 + 11.2 + 3.5, stageY + 3 + BAR / 2, 3.5, 0, Math.PI * 2);
 		ctx.fill();
@@ -602,16 +649,16 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.beginPath();
 		ctx.rect(stageX + 25, stageY, stageW - 25 - btnsW - 20, BAR + 6);
 		ctx.clip();
-		text(label, stageX + 3 + 11.2 + 7 + 8, stageY + 3 + BAR / 2, `400 10.88px ${MONO}`, ACID, 'left', 0.14, 10.88);
+		text(label, stageX + 3 + 11.2 + 7 + 8, stageY + 3 + BAR / 2, `400 10.88px ${MONO}`, th ? th.fgSoft : ACID, 'left', 0.14, 10.88);
 		ctx.restore();
 		const bx0 = stageX + stageW - 3 - 6.4 - btnsW;
 		['❚❚', '−', '+', '⟲'].forEach((g, i) => {
 			const bx = bx0 + i * (btnW + 4);
 			const by = stageY + 3 + (BAR - 27.2) / 2;
-			ctx.strokeStyle = 'rgba(241,233,220,0.35)';
+			ctx.strokeStyle = th ? th.glassLine : 'rgba(241,233,220,0.35)';
 			ctx.lineWidth = 1.5;
 			ctx.strokeRect(bx + 0.75, by + 0.75, btnW - 1.5, 27.2 - 1.5);
-			text(g, bx + btnW / 2, by + 13.6, `400 12.48px ${MONO}`, PAPER, 'center');
+			text(g, bx + btnW / 2, by + 13.6, `400 12.48px ${MONO}`, th ? th.fg : PAPER, 'center');
 		});
 		// the bouquet
 		const a = stageShownT < 0 ? 0 : clamp01((sceneT - stageShownT) / 0.35);
@@ -630,7 +677,7 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.beginPath();
 		ctx.rect(stageX + 3, capY - 14, stageW - 6, 28);
 		ctx.clip();
-		text('DRAG TO TURN · PINCH OR ± TO ZOOM · DOUBLE-TAP TO RESET', VW / 2, capY, `400 9.92px ${MONO}`, tone.light ? 'rgba(20,17,15,0.55)' : 'rgba(241,233,220,0.45)', 'center', 0.12, 9.92);
+		text('DRAG TO TURN · PINCH OR ± TO ZOOM · DOUBLE-TAP TO RESET', VW / 2, capY, `400 9.92px ${MONO}`, th ? th.fgFaint : tone.light ? 'rgba(20,17,15,0.55)' : 'rgba(241,233,220,0.45)', 'center', 0.12, 9.92);
 		ctx.restore();
 	};
 
@@ -642,11 +689,11 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		const x = SIDE + off;
 		const y = letterY + off;
 		ctx.globalAlpha = a;
-		ctx.fillStyle = ORANGE;
+		ctx.fillStyle = TH.accent;
 		ctx.fillRect(x + 6, y + 6, card.w, card.h);
-		ctx.fillStyle = PAPER;
+		ctx.fillStyle = TH.card;
 		ctx.fillRect(x, y, card.w, card.h);
-		ctx.strokeStyle = INK;
+		ctx.strokeStyle = TH.cardInk;
 		ctx.lineWidth = 3;
 		ctx.strokeRect(x + 1.5, y + 1.5, card.w - 3, card.h - 3);
 		// header: No.01 chip, occasion, stamp
@@ -656,9 +703,9 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		spacing(ctx, 0.16, 10.88);
 		const chipW = ctx.measureText('NO.01').width + 12.8;
 		spacing(ctx, 0, 10.88);
-		ctx.fillStyle = INK;
+		ctx.fillStyle = TH.cardInk;
 		ctx.fillRect(x + 3 + card.pad, hy - 9, chipW, 18);
-		text('NO.01', x + 3 + card.pad + 6.4, hy, `400 10.88px ${MONO}`, PAPER, 'left', 0.16, 10.88);
+		text('NO.01', x + 3 + card.pad + 6.4, hy, `400 10.88px ${MONO}`, TH.card, 'left', 0.16, 10.88);
 		text(occ.greeting.toUpperCase(), x + 3 + card.pad + chipW + 9.6, hy, `400 10.88px ${MONO}`, darker(occ.hue, 0.85), 'left', 0.16, 10.88);
 		ctx.save();
 		ctx.translate(x + card.w - 3 - card.pad - 16, hy);
@@ -667,7 +714,7 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.fillRect(-16, -16, 32, 32);
 		ctx.setLineDash([4, 3]);
 		ctx.lineWidth = 2;
-		ctx.strokeStyle = INK;
+		ctx.strokeStyle = TH.cardInk;
 		ctx.strokeRect(-15, -15, 30, 30);
 		ctx.setLineDash([]);
 		text('✿', 0, 1, `400 16px ${MONO}`, INK, 'center');
@@ -677,19 +724,19 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 			const du = clamp01((sceneT - dearT) / 0.9);
 			const s = decodeFrame(dearG, du, dearSeed + ((du * 30) | 0));
 			ctx.textBaseline = 'middle';
-			text(s, x + 3 + card.pad, y + card.dearY + (DEAR_SIZE * 1.1) / 2, `italic 400 ${DEAR_SIZE}px ${SERIF}`, INK, 'left', -0.02, DEAR_SIZE);
+			text(s, x + 3 + card.pad, y + card.dearY + (DEAR_SIZE * 1.1) / 2, `italic 400 ${DEAR_SIZE}px ${SERIF}`, TH.cardInk, 'left', -0.02, DEAR_SIZE);
 		}
 		// — signature
 		if (signT >= 0 && signG.length) {
 			const su = clamp01((sceneT - signT) / 0.8);
 			const s = decodeFrame(signG, su, signSeed + ((su * 30) | 0));
-			text(s, x + card.w - 3 - card.pad, y + card.signY + SIGN_SIZE * 0.6, `italic 400 ${SIGN_SIZE}px ${SERIF}`, INK, 'right', 0, SIGN_SIZE);
+			text(s, x + card.w - 3 - card.pad, y + card.signY + SIGN_SIZE * 0.6, `italic 400 ${SIGN_SIZE}px ${SERIF}`, TH.cardInk, 'right', 0, SIGN_SIZE);
 		}
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(x + 3 + card.pad, y + card.footerY, card.w - 6 - card.pad * 2, 18);
 		ctx.clip();
-		text('· · · · · · · · · · · · · · · · · · · · · · · · ·', x + 3 + card.pad, y + card.footerY + 8.4, `400 11.2px ${MONO}`, 'rgba(20,17,15,0.35)');
+		text('· · · · · · · · · · · · · · · · · · · · · · · · ·', x + 3 + card.pad, y + card.footerY + 8.4, `400 11.2px ${MONO}`, th ? th.fgFaint : 'rgba(20,17,15,0.35)');
 		ctx.restore();
 		ctx.globalAlpha = 1;
 	};
@@ -763,8 +810,8 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.save();
 		ctx.translate(0, -6 * (1 - u));
 		const g = ctx.createLinearGradient(0, 0, 0, BAR_H);
-		g.addColorStop(0, 'rgba(14,12,11,0.85)');
-		g.addColorStop(1, 'rgba(14,12,11,0)');
+		g.addColorStop(0, TH.bar);
+		g.addColorStop(1, 'rgba(0,0,0,0)');
 		ctx.fillStyle = g;
 		ctx.fillRect(0, 0, VW, BAR_H);
 		ctx.textBaseline = 'middle';
@@ -773,8 +820,8 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		spacing(ctx, 0.16, 11.52);
 		const bw = ctx.measureText('BLOOM').width;
 		spacing(ctx, 0, 11.52);
-		text('BLOOM', 14.4, cy, `400 11.52px ${MONO}`, PAPER, 'left', 0.16, 11.52);
-		text('.TXT', 14.4 + bw, cy, `400 11.52px ${MONO}`, ORANGE, 'left', 0.16, 11.52);
+		text('BLOOM', 14.4, cy, `400 11.52px ${MONO}`, TH.fg, 'left', 0.16, 11.52);
+		text('.TXT', 14.4 + bw, cy, `400 11.52px ${MONO}`, TH.accent, 'left', 0.16, 11.52);
 		const chs: [string, string, boolean][] = [
 			['01', 'SEAL', phase === 'opening'],
 			['02', 'BLOOM', phase === 'bloom'],
@@ -791,16 +838,16 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 			const w = widths[i];
 			ctx.globalAlpha = u * (i > reached ? 0.35 : 1);
 			if (on) {
-				ctx.fillStyle = ORANGE;
+				ctx.fillStyle = TH.accent;
 				ctx.fillRect(x + 3, cy - 11 + 3, w, 22);
-				ctx.fillStyle = PAPER;
+				ctx.fillStyle = TH.chip;
 				ctx.fillRect(x, cy - 11, w, 22);
-				ctx.strokeStyle = INK;
+				ctx.strokeStyle = TH.chipInk;
 				ctx.lineWidth = 1.5;
 				ctx.strokeRect(x + 0.75, cy - 10.25, w - 1.5, 20.5);
 			}
-			text(n, x + 8, cy + 0.5, `400 9.6px ${MONO}`, ORANGE, 'left');
-			text(l, x + 8 + n.length * 6 + 5.6, cy, `400 10.56px ${MONO}`, on ? INK : 'rgba(241,233,220,0.55)', 'left', 0.14, 10.56);
+			text(n, x + 8, cy + 0.5, `400 9.6px ${MONO}`, TH.accent, 'left');
+			text(l, x + 8 + n.length * 6 + 5.6, cy, `400 10.56px ${MONO}`, on ? TH.chipInk : th ? th.fgSoft : 'rgba(241,233,220,0.55)', 'left', 0.14, 10.56);
 			x += w + 3.2;
 		});
 		ctx.restore();
@@ -811,6 +858,11 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
 		ctx.globalAlpha = 1;
 		ctx.drawImage(bgCv, 0, 0);
+		if (bgTh && barT >= 0) {
+			ctx.globalAlpha = clamp01((sceneT - barT) / 1.4);
+			ctx.drawImage(bgTh, 0, 0);
+			ctx.globalAlpha = 1;
+		}
 		ctx.drawImage(fieldCv, 0, 0, W, H);
 		if (barT >= 0) {
 			// the page (scrolls)
@@ -820,8 +872,8 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 				const s = decodeFrame(titleG, tu, (tu * 24) | 0);
 				ctx.textBaseline = 'middle';
 				const ty = titleTop + (36.8 * 0.95) / 2;
-				text(s, VW / 2 + 4, ty + 4, `italic 500 ${titleSize}px ${SERIF}`, 'rgba(255,91,46,0.55)', 'center', -0.035, titleSize);
-				text(s, VW / 2, ty, `italic 500 ${titleSize}px ${SERIF}`, PAPER, 'center', -0.035, titleSize);
+				text(s, VW / 2 + 4, ty + 4, `italic 500 ${titleSize}px ${SERIF}`, TH.titleShadow, 'center', -0.035, titleSize);
+				text(s, VW / 2, ty, `italic 500 ${titleSize}px ${SERIF}`, TH.fg, 'center', -0.035, titleSize);
 			}
 			paintStage();
 			paintCard();

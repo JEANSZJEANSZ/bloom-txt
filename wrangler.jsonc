@@ -8,5 +8,7 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/g/*"]
   },
-  "kv_namespaces": [{ "binding": "LINKS", "id": "118ba7458f3b4ffb8c20562dec13f9d8" }]
+  "kv_namespaces": [{ "binding": "LINKS", "id": "118ba7458f3b4ffb8c20562dec13f9d8" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "bloom-links", "database_id": "efac9569-424f-4b22-b99f-2dab7d007f71", "migrations_dir": "migrations" }],
+  "triggers": { "crons": ["17 3 * * *"] }
 }

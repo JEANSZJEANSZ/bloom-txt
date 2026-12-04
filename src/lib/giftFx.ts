@@ -92,7 +92,7 @@ type LC = {
 	done: boolean;
 };
 
-type Petal = { x: number; y: number; vx: number; vy: number; ch: string; color: string; size: number; rot: number; vr: number; t: number };
+type Petal = { x: number; y: number; vx: number; vy: number; ch: string; color: string; size: number; rot: number; vr: number; t: number; loop?: boolean };
 
 type Wave = { x: number; y: number; t0: number };
 
@@ -488,8 +488,10 @@ export function createFx(
 
 	/* -------------------------------------------------------------- rain */
 
-	function rain(colors: string[], count = 70, seconds = 4) {
+	/** Petal rain; `loop` keeps it falling forever (each petal respawns at the top). */
+	function rain(colors: string[], count = 70, seconds = 4, loop = false) {
 		if (reduced) return;
+		if (loop && petals.some((p) => p.loop)) return;
 		const cols = colors.length ? colors : ['#ff5b2e', '#d7ff3d', '#f1e9dc', '#ff8ad4'];
 		for (let i = 0; i < count; i++) {
 			petals.push({
@@ -503,6 +505,7 @@ export function createFx(
 				rot: Math.random() * 6.28,
 				vr: (Math.random() - 0.5) * 2,
 				t: now + Math.random() * seconds,
+				loop,
 			});
 		}
 		wake();
@@ -859,7 +862,12 @@ export function createFx(
 			p.x += p.vx * dt;
 			p.y += p.vy * dt;
 			p.rot += p.vr * dt;
-			if (p.y > h + 40) continue;
+			if (p.y > h + 40) {
+				if (!p.loop) continue;
+				p.x = Math.random() * w;
+				p.y = -20 - Math.random() * 40;
+				p.vx = (Math.random() - 0.5) * 40;
+			}
 			ctx.setTransform(dpr * Math.cos(p.rot), dpr * Math.sin(p.rot), -dpr * Math.sin(p.rot), dpr * Math.cos(p.rot), p.x * dpr, p.y * dpr);
 			ctx.font = `${Math.round(p.size)}px ${MONO}`;
 			ctx.fillStyle = p.color;

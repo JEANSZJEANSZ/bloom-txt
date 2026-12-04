@@ -153,10 +153,10 @@
 	.deck {
 		width: min(100%, 420px);
 		margin: 2rem auto 0;
-		background: #f1e9dc;
-		color: #14110f;
-		border: 2px solid #14110f;
-		box-shadow: 5px 5px 0 #ff5b2e;
+		background: var(--pg-chip, #f1e9dc);
+		color: var(--pg-chip-ink, #14110f);
+		border: 2px solid var(--pg-chip-ink, #14110f);
+		box-shadow: 5px 5px 0 var(--pg-accent, #ff5b2e);
 		padding: 0.6rem;
 		display: grid;
 		gap: 0.5rem;
@@ -175,12 +175,12 @@
 		font-size: 0.64rem;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
-		border: 1.5px dashed #14110f;
+		border: 1.5px dashed var(--pg-chip-ink, #14110f);
 		padding: 0.25rem 0.45rem;
 	}
 	.reel {
 		font-size: 1rem;
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 		display: inline-block;
 	}
 	.reel.spin {
@@ -197,7 +197,7 @@
 		align-items: center;
 		gap: 0.6rem;
 		padding: 0.55rem 0.65rem;
-		border: 2px solid #14110f;
+		border: 2px solid var(--pg-chip-ink, #14110f);
 		background:
 			repeating-linear-gradient(to bottom, transparent 0 1.15rem, rgba(20, 17, 15, 0.12) 1.15rem calc(1.15rem + 1px)),
 			#fffaf0;
@@ -209,8 +209,8 @@
 		height: 2.2rem;
 		display: grid;
 		place-items: center;
-		background: #14110f;
-		color: #d7ff3d;
+		background: var(--pg-chip-ink, #14110f);
+		color: var(--pg-hl, #d7ff3d);
 		font-size: 1.1rem;
 	}
 	.words {
@@ -248,7 +248,7 @@
 	.tape .bar {
 		flex: 1;
 		text-align: center;
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 		overflow: hidden;
 		white-space: nowrap;
 	}
@@ -260,19 +260,19 @@
 	.b {
 		min-width: 44px;
 		min-height: 44px;
-		border: 2px solid #14110f;
-		background: #14110f;
-		color: #d7ff3d;
+		border: 2px solid var(--pg-chip-ink, #14110f);
+		background: var(--pg-chip-ink, #14110f);
+		color: var(--pg-hl, #d7ff3d);
 		font: inherit;
 		cursor: pointer;
-		box-shadow: 2px 2px 0 #ff5b2e;
+		box-shadow: 2px 2px 0 var(--pg-accent, #ff5b2e);
 	}
 	.b.alt {
-		background: #fffaf0;
-		color: #14110f;
+		background: var(--pg-card, #fffaf0);
+		color: var(--pg-chip-ink, #14110f);
 	}
 	.b.alt[aria-pressed='true'] {
-		background: #ff5b2e;
+		background: var(--pg-accent, #ff5b2e);
 	}
 	.b:disabled {
 		opacity: 0.4;
@@ -281,19 +281,19 @@
 	}
 	.b:active:not(:disabled) {
 		transform: translate(1px, 1px);
-		box-shadow: 1px 1px 0 #ff5b2e;
+		box-shadow: 1px 1px 0 var(--pg-accent, #ff5b2e);
 	}
 	.wave {
 		flex: 1;
 		min-width: 0;
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 		letter-spacing: 0;
 		overflow: hidden;
 		white-space: nowrap;
 	}
 	.vol input {
 		width: 5.5rem;
-		accent-color: #ff5b2e;
+		accent-color: var(--pg-accent, #ff5b2e);
 		min-height: 44px;
 	}
 	.sr {

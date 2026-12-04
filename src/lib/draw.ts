@@ -7,7 +7,7 @@ import { inkFor, type InkAdjust } from './contrast';
  * Stage background: '#rrggbb', whether it reads as light (for UI chrome), and
  * the contrast-safe ink mapping glyph colours go through on this backdrop.
  */
-export type StageBg = { css: string; light: boolean; ink: InkAdjust };
+export type StageBg = { css: string; light: boolean; ink: InkAdjust; /** No vignette: the panel melts into a page of the same colour. */ flat?: boolean };
 
 export function stageBg(hex?: string | null): StageBg {
 	const h = hex && /^[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : TERMINAL_BG.slice(1);
@@ -90,30 +90,34 @@ export function drawGrid(
 	g.addColorStop(0, 'rgba(0,0,0,0)');
 	g.addColorStop(1, bg.light ? 'rgba(0,0,0,0.12)' : 'rgba(0,0,0,0.28)');
 	ctx.fillStyle = g;
-	ctx.fillRect(0, 0, width, height);
+	if (!bg.flat) ctx.fillRect(0, 0, width, height);
 
 	ctx.save();
 	ctx.globalAlpha = flicker;
-	// Dark ink on light paper reads thinner: give it a heavier cut.
-	ctx.font = `${bg.ink.mode === 'darken' ? '600 ' : ''}${fontSize}px ${FONT_STACK}`;
+	ctx.font = `${bg.ink.mode === 'paper' ? '600 ' : ''}${fontSize}px ${FONT_STACK}`;
 	ctx.textBaseline = 'top';
 	ctx.textAlign = 'left';
 
-	// Light backdrops: solid blocks under surface cells (see SHADE above).
-	const blocks = bg.ink.mode === 'darken';
-	if (blocks) {
-		for (let y = 0; y < rows; y++) {
-			const row = grid[y];
-			for (let x = 0; x < cols; x++) {
-				const cell = row[x];
-				if (!cell || !FILL_KINDS.has(cell.kind)) continue;
-				ctx.fillStyle = bg.ink.css(cell.color);
-				const x0 = Math.round((padX + x * charW) * 4) / 4;
-				const x1 = Math.round((padX + (x + 1) * charW) * 4) / 4;
-				const y0 = Math.round((padY + y * lineHeight) * 4) / 4;
-				const y1 = Math.round((padY + (y + 1) * lineHeight) * 4) / 4;
-				ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-			}
+	// Paper mode: offset shadow, then tint / ink blocks (see paperPlan).
+	const plan = bg.ink.mode === 'paper' ? paperPlan(grid, bg.ink) : null;
+	const cellRect = (x: number, y: number) => {
+		const x0 = Math.round((padX + x * charW) * 4) / 4;
+		const x1 = Math.round((padX + (x + 1) * charW) * 4) / 4;
+		const y0 = Math.round((padY + y * lineHeight) * 4) / 4;
+		const y1 = Math.round((padY + (y + 1) * lineHeight) * 4) / 4;
+		ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+	};
+	if (plan) {
+		for (let i = 0; i < plan.shadow.length; i++) {
+			const s = plan.shadow[i];
+			if (!s) continue;
+			ctx.fillStyle = `rgba(90,70,54,${(SHADOW_ALPHA * s).toFixed(3)})`;
+			cellRect(i % cols, (i / cols) | 0);
+		}
+		for (let i = 0; i < plan.block.length; i++) {
+			if (plan.block[i] < 0) continue;
+			ctx.fillStyle = hex6(plan.block[i]);
+			cellRect(i % cols, (i / cols) | 0);
 		}
 	}
 	// Batch by color: thousands of cells, but only a few hundred distinct shades.
@@ -123,8 +127,7 @@ export function drawGrid(
 		for (let x = 0; x < cols; x++) {
 			const cell = row[x];
 			if (!cell) continue;
-			let ink = bg.ink.css(cell.color);
-			if (blocks && FILL_KINDS.has(cell.kind)) ink = `#${shadeOf(parseInt(ink.slice(1), 16)).toString(16).padStart(6, '0')}`;
+			const ink = plan ? hex6(plan.glyph[y * cols + x]) : bg.ink.css(cell.color);
 			let b = batches.get(ink);
 			if (!b) {
 				b = [];
@@ -141,7 +144,7 @@ export function drawGrid(
 	}
 
 	if (note.trim()) {
-		ctx.fillStyle = bg.ink.css(INKS.note);
+		ctx.fillStyle = hex6(bg.ink.text(colorInt(INKS.note)));
 		ctx.globalAlpha = flicker * 0.82;
 		ctx.textAlign = 'center';
 		ctx.fillText(note.trim(), width / 2, padY + rows * lineHeight + 8);
@@ -223,7 +226,7 @@ function glyphMask(a: GlyphAtlas, glyph: string): Uint8Array {
 }
 
 function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number, tone: StageBg): FrameBuf {
-	const key = `${w}x${h}|${metrics.width}x${metrics.height}|${tone.css}`;
+	const key = `${w}x${h}|${metrics.width}x${metrics.height}|${tone.css}|${tone.flat ? 1 : 0}`;
 	const hit = frameBufs.get(key);
 	if (hit) return hit;
 	if (frameBufs.size > 3) frameBufs.clear();
@@ -245,7 +248,7 @@ function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number, 
 	g.addColorStop(0, 'rgba(0,0,0,0)');
 	g.addColorStop(1, tone.light ? 'rgba(0,0,0,0.12)' : 'rgba(0,0,0,0.28)');
 	ctx.fillStyle = g;
-	ctx.fillRect(0, 0, metrics.width, metrics.height);
+	if (!tone.flat) ctx.fillRect(0, 0, metrics.width, metrics.height);
 	ctx.setTransform(1, 0, 0, 1, 0, 0);
 	const bgImg = ctx.getImageData(0, 0, w, h);
 	const bg = new Uint32Array(bgImg.data.buffer.slice(0));
@@ -258,25 +261,73 @@ function getFrameBuf(w: number, h: number, metrics: DrawMetrics, scale: number, 
 const FILL_KINDS = new Set(['flower', 'stem', 'leaf', 'critter']);
 
 /**
- * Light / mid backdrops: a surface cell is laid down as a solid block of its
- * (contrast-safe) ink and the glyph is carved into it in a deeper shade of
- * the same hue. Thin strokes alone let the pale backdrop show through and
- * optically wash every colour toward it; a full block keeps the cell's
- * average colour at the ink's contrast. No alpha blending with the backdrop.
+ * Paper mode (light backdrops), per cell:
+ *   - surface cells sit on a light tint of their colour, glyph in the vivid ink;
+ *   - silhouette / seam cells: vivid ink block, glyph in a deeper same-hue rim
+ *     ink that clears 3:1 on the paper (the crisp outline);
+ *   - a soft warm-grey offset shadow falls on the paper under the bouquet.
+ * `block` is -1 where the paper shows through.
  */
-const SHADE_K = 0.34;
-const SHADE = new Uint8Array(256);
-for (let i = 0; i < 256; i++) {
-	const c = i / 255;
-	const l = (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)) * SHADE_K;
-	SHADE[i] = Math.round((l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055) * 255);
-}
-export function shadeOf(rgb: number): number {
-	return (SHADE[(rgb >> 16) & 255] << 16) | (SHADE[(rgb >> 8) & 255] << 8) | SHADE[rgb & 255];
-}
+export type PaperPlan = { block: Int32Array; glyph: Int32Array; shadow: Float32Array; rim: Uint8Array; cols: number; rows: number };
+export const SHADOW_RGB = 0x5a4636;
+export const SHADOW_ALPHA = 0.1;
+const SHADOW_TAPS: [number, number, number][] = [
+	[1, 1, 1],
+	[0, 1, 0.55],
+	[1, 0, 0.55],
+	[2, 1, 0.45],
+	[1, 2, 0.45],
+	[2, 2, 0.3],
+];
 export function isBlockCell(kind: string): boolean {
 	return FILL_KINDS.has(kind);
 }
+export function paperPlan(grid: Grid, ink: InkAdjust): PaperPlan {
+	const rows = grid.length;
+	const cols = grid[0]?.length ?? 0;
+	const N = rows * cols;
+	const block = new Int32Array(N).fill(-1);
+	const glyph = new Int32Array(N).fill(-1);
+	const shadow = new Float32Array(N);
+	const rim = new Uint8Array(N);
+	const solid = (x: number, y: number) => {
+		if (x < 0 || y < 0 || x >= cols || y >= rows) return false;
+		const c = grid[y][x];
+		return !!c && FILL_KINDS.has(c.kind) && !c.g;
+	};
+	for (let y = 0; y < rows; y++) {
+		const row = grid[y];
+		for (let x = 0; x < cols; x++) {
+			const cell = row[x];
+			const i = y * cols + x;
+			if (!cell) continue;
+			const src = cell.rgb ?? colorInt(cell.color);
+			if (!FILL_KINDS.has(cell.kind) || cell.g) {
+				glyph[i] = ink.rgb(src);
+				continue;
+			}
+			const edge = cell.o === 1 || !solid(x - 1, y) || !solid(x + 1, y) || !solid(x, y - 1) || !solid(x, y + 1);
+			if (edge) {
+				rim[i] = 1;
+				block[i] = ink.rgb(src);
+				glyph[i] = ink.rim(src);
+			} else {
+				block[i] = ink.tint(src);
+				glyph[i] = ink.rgb(src);
+			}
+		}
+	}
+	for (let y = 0; y < rows; y++) {
+		for (let x = 0; x < cols; x++) {
+			if (solid(x, y)) continue;
+			let s = 0;
+			for (const [dx, dy, w] of SHADOW_TAPS) if (w > s && solid(x - dx, y - dy)) s = w;
+			shadow[y * cols + x] = s;
+		}
+	}
+	return { block, glyph, shadow, rim, cols, rows };
+}
+const hex6 = (v: number) => `#${v.toString(16).padStart(6, '0')}`;
 
 /**
  * Draw a dense grid via a glyph atlas. `pixelScale` is the backing-store scale
@@ -303,13 +354,15 @@ export function drawGridFast(
 	const H = direct ? ctx.canvas.height : Math.max(1, Math.round(height * d));
 	const fb = getFrameBuf(W, H, metrics, d, bg);
 	const ink = bg.ink;
-	const darken = ink.mode === 'darken';
-	// Surface fill strength: on light paper the (already darkened) ink fills a
-	// bit more so petals read as solid colour, glyphs carve texture on top.
+	const plan = ink.mode === 'paper' ? paperPlan(grid, ink) : null;
+	// Surface fill strength on dark stages: a dim fill of the cell's own colour.
 	const fillK = 0.45;
+	const shR = (SHADOW_RGB >> 16) & 255;
+	const shG = (SHADOW_RGB >> 8) & 255;
+	const shB = SHADOW_RGB & 255;
 	const cw = Math.max(1, Math.ceil(charW * d));
 	const chh = Math.max(1, Math.ceil(lineHeight * d));
-	const a = getAtlas(fontSize * d, cw, chh, darken ? 700 : 600);
+	const a = getAtlas(fontSize * d, cw, chh, 600);
 	const px = fb.px;
 	px.set(fb.bg);
 	const le = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
@@ -321,25 +374,52 @@ export function drawGridFast(
 		const ySpan = Math.min(chh, Math.round((padY + (y + 1) * lineHeight) * d) - y0);
 		for (let x = 0; x < cols; x++) {
 			const cell = row[x];
-			if (!cell) continue;
+			const sh = plan ? plan.shadow[y * cols + x] : 0;
+			if (!cell && !sh) continue;
 			const x0 = Math.round((padX + x * charW) * d);
 			if (x0 >= W) continue;
+			if (sh) {
+				// Soft warm-grey offset shadow on the paper.
+				const t = SHADOW_ALPHA * sh;
+				const xE = Math.min(Math.round((padX + (x + 1) * charW) * d), W);
+				const yE = Math.min(Math.round((padY + (y + 1) * lineHeight) * d), H);
+				for (let yy = y0; yy < yE; yy++) {
+					for (let o = yy * W + x0, oE = yy * W + xE; o < oE; o++) {
+						const p = px[o];
+						if (le) {
+							const pr = p & 255;
+							const pg = (p >> 8) & 255;
+							const pb = (p >> 16) & 255;
+							px[o] = (0xff000000 | (((pb + (shB - pb) * t) & 255) << 16) | (((pg + (shG - pg) * t) & 255) << 8) | ((pr + (shR - pr) * t) & 255)) >>> 0;
+						} else {
+							const pr = (p >>> 24) & 255;
+							const pg = (p >> 16) & 255;
+							const pb = (p >> 8) & 255;
+							px[o] = ((((pr + (shR - pr) * t) & 255) << 24) | (((pg + (shG - pg) * t) & 255) << 16) | (((pb + (shB - pb) * t) & 255) << 8) | 0xff) >>> 0;
+						}
+					}
+				}
+			}
+			if (!cell) continue;
 			// Exact cell span: neighbours share an edge but never overlap, so
 			// the surface fill is blended once per pixel (overlapping 1px
 			// columns used to double-blend into shifting seams).
 			const xSpan = Math.min(cw, Math.round((padX + (x + 1) * charW) * d) - x0);
 			// Contrast-safe ink for this backdrop (identity on the default black).
-			const rgb = ink.rgb(cell.rgb ?? colorInt(cell.color));
+			const i = y * cols + x;
+			const blockRgb = plan ? plan.block[i] : -1;
+			const rgb = plan ? (blockRgb >= 0 ? blockRgb : plan.glyph[i]) : ink.rgb(cell.rgb ?? colorInt(cell.color));
 			const r = (rgb >> 16) & 255;
 			const g = (rgb >> 8) & 255;
 			const b = rgb & 255;
-			const fill = FILL_KINDS.has(cell.kind);
+			const fill = !plan && FILL_KINDS.has(cell.kind) && !cell.g;
 			const mask = glyphMask(a, cell.ch);
-			// On light backdrops: solid block of the ink, glyph carved in a deeper shade.
-			const block = darken && fill;
-			const gr = block ? SHADE[r] : r;
-			const gg = block ? SHADE[g] : g;
-			const gb = block ? SHADE[b] : b;
+			// Paper mode: a block (tint or ink) with the glyph in its own ink on top.
+			const block = blockRgb >= 0;
+			const glyphRgb = plan ? plan.glyph[i] : rgb;
+			const gr = (glyphRgb >> 16) & 255;
+			const gg = (glyphRgb >> 8) & 255;
+			const gb = glyphRgb & 255;
 			const yMax = Math.min(ySpan, H - y0);
 			const xMax = Math.min(xSpan, W - x0);
 			for (let yy = 0; yy < yMax; yy++) {
@@ -402,7 +482,7 @@ export function drawGridFast(
 	if (note.trim()) {
 		ctx.font = `${Math.max(9, Math.min(13, width / 70))}px ${FONT_STACK}`;
 		ctx.textBaseline = 'top';
-		ctx.fillStyle = bg.ink.css(INKS.note);
+		ctx.fillStyle = hex6(bg.ink.text(colorInt(INKS.note)));
 		ctx.globalAlpha = flicker * 0.82;
 		ctx.textAlign = 'center';
 		ctx.fillText(note.trim(), width / 2, padY + rows * lineHeight + 8);

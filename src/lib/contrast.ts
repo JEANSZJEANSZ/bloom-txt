@@ -1,31 +1,30 @@
 /**
  * Backdrop-aware ink. On the default near-black stages glyph colours are used
- * as authored. On any other backdrop each colour is remapped so it keeps its
- * hue (and gets a little richer) while its luminance is pushed far enough
- * from the backdrop's to reach a minimum WCAG contrast ratio:
- *   - light / mid backdrops: ink darkens (soft knee, so dark shades keep their shading)
- *     and gets *more* chroma in OKLCH, so pale colours turn deep and vivid, never grey;
- *   - dark coloured backdrops: ink lifts off the floor (linear lift, highlights stay).
- * The result is a solid colour (no alpha blend with the backdrop).
+ * as authored. Dark coloured backdrops lift ink off the floor (linear lift).
+ * Light / mid backdrops use "paper" mode (see below): vivid mid-light inks
+ * that keep hue and chroma, separated from the paper by same-hue outlines.
  */
 
-/**
- * Minimum ink : backdrop contrast on light / mid backdrops (WCAG ratio). On
- * these the drawer also lays each surface cell down as a solid block of this
- * ink (with the glyph carved in a deeper shade), so the *average* colour of a
- * cell — not just its strokes — clears the ratio.
- */
+/** Text (letter / note) ink : backdrop contrast on light backdrops. */
 export const MIN_CONTRAST_LIGHT = 4.5;
+/** Silhouette outline : backdrop contrast on light backdrops (fills may be lower). */
+export const MIN_RIM_CONTRAST = 3;
 /** Minimum glyph : backdrop contrast on dark coloured backdrops. */
 export const MIN_CONTRAST_DARK = 3;
 
-export type InkMode = 'none' | 'darken' | 'lighten';
+export type InkMode = 'none' | 'paper' | 'lighten';
 export type InkAdjust = {
 	mode: InkMode;
-	/** 0xRRGGBB → 0xRRGGBB, cached. Identity when mode is 'none'. */
+	/** Glyph / fill ink: 0xRRGGBB → 0xRRGGBB, cached. Identity when mode is 'none'. */
 	rgb(rgb: number): number;
 	/** '#rrggbb' → '#rrggbb', cached. */
 	css(color: string): string;
+	/** Paper mode: light tint of the colour laid under a surface cell. */
+	tint(rgb: number): number;
+	/** Paper mode: deeper same-hue outline ink (≥ MIN_RIM_CONTRAST on the backdrop). */
+	rim(rgb: number): number;
+	/** Readable text ink in this colour's hue (≥ MIN_CONTRAST_LIGHT on the backdrop). */
+	text(rgb: number): number;
 };
 
 const LIN = new Float64Array(256);
@@ -49,7 +48,7 @@ export function contrastRatio(a: number, b: number): number {
 }
 
 /** Default-look backdrops: near-black and nearly neutral (Night, Ink). */
-function isDefaultDark(bg: number): boolean {
+export function isDefaultDark(bg: number): boolean {
 	const r = (bg >> 16) & 255;
 	const g = (bg >> 8) & 255;
 	const b = bg & 255;
@@ -93,38 +92,177 @@ function gamutAt(L: number, C: number, ca: number, cb: number): [number, number,
 	c = oklabToLin(L, lo * ca, lo * cb);
 	return [Math.max(0, Math.min(1, c[0])), Math.max(0, Math.min(1, c[1])), Math.max(0, Math.min(1, c[2]))];
 }
-const lumOf = (c: [number, number, number]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
-/**
- * Deepen a colour to luminance `Yt` (≤ its own) keeping its OKLCH hue and
- * boosting chroma, so a pale yellow becomes a rich amber rather than a grey
- * mustard. Greys stay grey.
+/* ---- Paper mode: light backdrops (ink-on-paper / risograph colour science) ----
+ *
+ * Instead of darkening every colour toward black until it clears a contrast
+ * ratio (which turned petals into muddy maroon / olive / navy blocks), light
+ * backdrops are treated like printed paper:
+ *   - fill  : each cell keeps its OKLCH hue, its lightness is mapped into a
+ *             mid band (about L 0.55–0.78) and its chroma is pushed toward the
+ *             sRGB gamut limit, so colours read as vivid inks / pastels;
+ *   - tint  : surface cells sit on a light tint of their own colour;
+ *   - rim   : silhouette edges and seams between flowers get a crisp, deeper
+ *             outline in the same hue that clears 3:1 against the backdrop;
+ *   - text  : letter / note ink in the same hue at 4.5:1.
+ * Shading moves along lightness *within the band* plus chroma, never to grey.
  */
-function deepen(r: number, g: number, b: number, Yt: number, boost: number): [number, number, number] {
-	const [L0, a0, b0] = linToOklab(r, g, b);
-	const C0 = Math.hypot(a0, b0);
-	if (C0 < 0.02) {
-		const k = Yt / Math.max(1e-6, lumOf([r, g, b]));
-		return [r * k, g * k, b * k];
-	}
-	const ca = a0 / C0;
-	const cb = b0 / C0;
-	const C = Math.min(0.32, C0 * boost + 0.03);
+
+const toInt = (c: [number, number, number]) => (toSrgb(c[0]) << 16) | (toSrgb(c[1]) << 8) | toSrgb(c[2]);
+const linOf = (v: number): [number, number, number] => [LIN[(v >> 16) & 255], LIN[(v >> 8) & 255], LIN[v & 255]];
+
+/** OKLab of 0xRRGGBB. */
+export function oklab(v: number): [number, number, number] {
+	const c = linOf(v);
+	return linToOklab(c[0], c[1], c[2]);
+}
+/** Euclidean distance in OKLab (ΔE_ok; ~0.02 is a just-noticeable difference). */
+export function deltaE(a: number, b: number): number {
+	const x = oklab(a);
+	const y = oklab(b);
+	return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+/** OKLCH hue difference in degrees (NaN-safe: neutrals report 0). */
+export function hueDiff(a: number, b: number): number {
+	const x = oklab(a);
+	const y = oklab(b);
+	if (Math.hypot(x[1], x[2]) < 0.03 || Math.hypot(y[1], y[2]) < 0.03) return 0;
+	const d = Math.abs(Math.atan2(x[2], x[1]) - Math.atan2(y[2], y[1])) * (180 / Math.PI);
+	return Math.min(d, 360 - d);
+}
+/** Highest in-gamut chroma at (L, hue). */
+function maxChroma(L: number, ca: number, cb: number): number {
 	let lo = 0;
-	let hi = Math.max(L0, 0.05);
-	let best = gamutAt(lo, C, ca, cb);
-	for (let i = 0; i < 18; i++) {
+	let hi = 0.4;
+	for (let i = 0; i < 16; i++) {
 		const mid = (lo + hi) / 2;
-		const c = gamutAt(mid, C, ca, cb);
-		if (lumOf(c) <= Yt) {
+		if (inGamut(oklabToLin(L, mid * ca, mid * cb))) lo = mid;
+		else hi = mid;
+	}
+	return lo;
+}
+/** sRGB int from OKLCH (chroma clipped to the gamut at that lightness). */
+export function fromOklch(L: number, C: number, ca: number, cb: number): number {
+	return toInt(gamutAt(Math.max(0, Math.min(1, L)), Math.max(0, C), ca, cb));
+}
+/**
+ * Lightest same-hue ink (chroma kept high) that reaches `ratio` against a
+ * light backdrop of luminance `Yb`, starting from lightness `L0`.
+ */
+function inkAtContrast(L0: number, C: number, ca: number, cb: number, Yb: number, ratio: number): number {
+	const Yt = (Yb + 0.05) / ratio - 0.05;
+	let lo = 0;
+	let hi = Math.max(0.05, L0);
+	let best = fromOklch(0, 0, 1, 0);
+	for (let i = 0; i < 20; i++) {
+		const mid = (lo + hi) / 2;
+		const Cm = Math.min(C, maxChroma(mid, ca, cb) * 0.92);
+		const c = gamutAt(mid, Cm, ca, cb);
+		const v = toInt(c);
+		if (relLum(v) <= Yt) {
 			lo = mid;
-			best = c;
+			best = v;
 		} else hi = mid;
 	}
 	return best;
 }
 
-const NONE: InkAdjust = { mode: 'none', rgb: (v) => v, css: (c) => c };
+export type PaperBand = { lo: number; hi: number; Lbg: number };
+/** The fill lightness band for a light backdrop (kept below the paper's own lightness). */
+export function paperBand(bg: number): PaperBand {
+	const Lbg = oklab(bg)[0];
+	const hi = Lbg >= 0.88 ? 0.78 : Math.max(0.5, Math.min(0.78, Lbg - 0.1));
+	return { lo: Math.max(0.34, hi - 0.23), hi, Lbg };
+}
+
+function buildPaper(bg: number): InkAdjust {
+	const Yb = relLum(bg);
+	const band = paperBand(bg);
+	const { lo, hi } = band;
+	const tintTop = Math.min(0.97, band.Lbg + 0.03);
+	type P = { fill: number; tint: number; rim: number; text: number };
+	const memo = new Map<number, P>();
+	const solve = (v: number): P => {
+		let p = memo.get(v);
+		if (p) return p;
+		const [L, a, b] = oklab(v);
+		const C = Math.hypot(a, b);
+		if (C < 0.035 || (L > 0.9 && C < 0.09)) {
+			// Whites, creams, greys: keep them light; an outline tinted in their own
+			// hue (or a cool slate for true neutrals) keeps them visible on paper.
+			const Lf = Math.max(lo + 0.08, Math.min(0.98, L));
+			const fill = fromOklch(Lf, C * 0.8, a / (C || 1), b / (C || 1));
+			const sa = C > 0.02 ? a / C : Math.cos(4.4);
+			const sb = C > 0.02 ? b / C : Math.sin(4.4);
+			p = {
+				fill,
+				tint: fill,
+				rim: inkAtContrast(Lf, 0.045, sa, sb, Yb, MIN_RIM_CONTRAST + 0.25),
+				text: inkAtContrast(Lf, 0.04, sa, sb, Yb, MIN_CONTRAST_LIGHT + 0.1),
+			};
+		} else {
+			const ca = a / C;
+			const cb = b / C;
+			// Cell lightness: in-band values kept (so shading survives), values
+			// outside squeezed into the band — a shadowed petal becomes a slightly
+			// deeper ink of the same hue, a highlight a slightly paler one, never
+			// black or grey. On mid backdrops colours already well above the paper
+			// stay light.
+			let Lc: number;
+			// Yellows / limes only reach full chroma when light: let them sit higher
+			// (a dark yellow is mustard); their outline carries the contrast.
+			const hdeg = (Math.atan2(cb, ca) * 180) / Math.PI;
+			const hiH = hdeg > 70 && hdeg < 130 ? Math.max(hi, Math.min(0.86, band.Lbg - 0.06)) : hi;
+			if (band.Lbg < 0.88 && L > band.Lbg + 0.1) Lc = Math.min(0.95, Math.max(band.Lbg + 0.12, L));
+			else {
+				const hi = hiH;
+				const lo = hiH > band.hi ? Math.max(band.lo, hiH - 0.16) : band.lo;
+				const a0 = lo + 0.07;
+				const b0 = hi - 0.05;
+				Lc = L < a0 ? lo + ((a0 - lo) * Math.max(0, L - 0.12)) / (a0 - 0.12) : L > b0 ? b0 + ((hi - b0) * Math.min(1, L - b0)) / (1 - b0) : L;
+			}
+			// Glyph ink a little deeper than the cell colour, tint a little lighter,
+			// so the cell's average stays on the chosen colour.
+			const Lf = Math.max(lo - 0.04, Lc - 0.06);
+			const Cmax = maxChroma(Lf, ca, cb);
+			const Cf = Math.min(Cmax * 0.97, Math.max(C * 1.25, C + 0.05, Cmax * 0.72));
+			const fill = fromOklch(Lf, Cf, ca, cb);
+			const Lt = Lc + (Math.max(Lc, tintTop) - Lc) * 0.4;
+			const tint = fromOklch(Lt, Math.min(maxChroma(Lt, ca, cb) * 0.97, Math.max(C, Cf * 0.8)), ca, cb);
+			p = {
+				fill,
+				tint,
+				rim: inkAtContrast(Lf, Math.max(Cf, 0.12), ca, cb, Yb, MIN_RIM_CONTRAST + 0.25),
+				text: inkAtContrast(Lf, Math.max(Cf * 0.8, 0.08), ca, cb, Yb, MIN_CONTRAST_LIGHT + 0.1),
+			};
+		}
+		if (memo.size > 20000) memo.clear();
+		memo.set(v, p);
+		return p;
+	};
+	const cssMemo = new Map<string, string>();
+	const css = (c: string) => {
+		if (!c.startsWith('#') || c.length !== 7) return c;
+		let s = cssMemo.get(c);
+		if (!s) {
+			s = `#${solve(parseInt(c.slice(1), 16)).fill.toString(16).padStart(6, '0')}`;
+			if (cssMemo.size > 8000) cssMemo.clear();
+			cssMemo.set(c, s);
+		}
+		return s;
+	};
+	return {
+		mode: 'paper',
+		rgb: (v) => solve(v).fill,
+		css,
+		tint: (v) => solve(v).tint,
+		rim: (v) => solve(v).rim,
+		text: (v) => solve(v).text,
+	};
+}
+
+const ID = (v: number) => v;
+const NONE: InkAdjust = { mode: 'none', rgb: ID, css: (c) => c, tint: ID, rim: ID, text: ID };
 const cache = new Map<number, InkAdjust>();
 
 export function inkFor(bgHex: string | number): InkAdjust {
@@ -140,18 +278,10 @@ export function inkFor(bgHex: string | number): InkAdjust {
 function build(bg: number): InkAdjust {
 	if (isDefaultDark(bg)) return NONE;
 	const Yb = relLum(bg);
-	// Above ~0.18 dark ink always has more headroom than light ink.
-	const mode: InkMode = Yb > 0.18 ? 'darken' : 'lighten';
-	// Small safety margin so 8-bit rounding never dips below the target.
-	const Ymax = (Yb + 0.05) / (MIN_CONTRAST_LIGHT + 0.08) - 0.05;
+	// Above ~0.18 the backdrop reads as paper: dark-on-light inks.
+	if (Yb > 0.18) return buildPaper(bg);
 	const Ymin = (MIN_CONTRAST_DARK + 0.08) * (Yb + 0.05) - 0.05;
-	const map = (Y: number) => {
-		if (mode === 'lighten') return Ymin + Y * (1 - Ymin);
-		// A power curve under the ceiling: every shade gets darker in step, so
-		// bright / mid / dim versions of a colour stay apart (a soft knee
-		// flattened all the pale ones onto the same ceiling).
-		return Math.min(Y, Ymax * Math.pow(Y, 0.55));
-	};
+	const map = (Y: number) => Ymin + Y * (1 - Ymin);
 	const memo = new Map<number, number>();
 	const rgb = (v: number) => {
 		let out = memo.get(v);
@@ -160,14 +290,6 @@ function build(bg: number): InkAdjust {
 		let g = LIN[(v >> 8) & 255];
 		let b = LIN[v & 255];
 		const Y0 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-		if (mode === 'darken') {
-			const Yt = Math.min(Y0, map(Y0));
-			const c = Yt < Y0 - 1e-5 ? deepen(r, g, b, Yt, 1.35) : deepen(r, g, b, Y0, 1.2);
-			out = (toSrgb(c[0]) << 16) | (toSrgb(c[1]) << 8) | toSrgb(c[2]);
-			if (memo.size > 20000) memo.clear();
-			memo.set(v, out);
-			return out;
-		}
 		// A touch richer: push the channels away from their grey.
 		const sat = 1.1;
 		r = Math.max(0, Y0 + (r - Y0) * sat);
@@ -211,5 +333,5 @@ function build(bg: number): InkAdjust {
 		}
 		return s;
 	};
-	return { mode, rgb, css };
+	return { mode: 'lighten', rgb, css, tint: rgb, rim: rgb, text: rgb };
 }

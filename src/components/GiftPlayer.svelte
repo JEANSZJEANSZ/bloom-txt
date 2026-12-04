@@ -70,35 +70,35 @@
 		font-size: 0.68rem;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
-		color: #f1e9dc;
-		background: rgba(20, 17, 15, 0.82);
-		border: 1.5px solid rgba(241, 233, 220, 0.3);
+		color: var(--pg-fg, #f1e9dc);
+		background: var(--pg-glass, rgba(20, 17, 15, 0.82));
+		border: 1.5px solid var(--pg-glass-line, rgba(241, 233, 220, 0.3));
 		padding: 0.3rem 0.55rem;
 		cursor: pointer;
 		backdrop-filter: blur(4px);
 	}
 	.player:hover {
-		border-color: #d7ff3d;
+		border-color: var(--pg-hl, #d7ff3d);
 	}
 	.player:focus-visible {
-		outline: 2px solid #d7ff3d;
+		outline: 2px solid var(--pg-hl, #d7ff3d);
 		outline-offset: 2px;
 	}
 	.g {
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 		font-size: 0.9rem;
 	}
 	.wave {
-		color: #d7ff3d;
+		color: var(--pg-hl, #d7ff3d);
 		letter-spacing: 0;
 		font-size: 0.8rem;
 		min-width: 10ch;
 	}
 	.muted .wave {
-		color: rgba(241, 233, 220, 0.4);
+		color: var(--pg-fg-faint, rgba(241, 233, 220, 0.4));
 	}
 	.st {
-		color: rgba(241, 233, 220, 0.65);
+		color: var(--pg-fg-soft, rgba(241, 233, 220, 0.65));
 		font-size: 0.6rem;
 	}
 	@media (pointer: coarse) {

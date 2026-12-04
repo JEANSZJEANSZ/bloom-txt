@@ -41,6 +41,7 @@
 		onadvance,
 		startGrowth = 1,
 		live = true,
+		flat = false,
 	}: {
 		flowers: Placement[];
 		critters?: CritterPlacement[];
@@ -56,9 +57,11 @@
 		startGrowth?: number;
 		/** Render continuously; false keeps the last frame (off screen / hidden). */
 		live?: boolean;
+		/** Page shares the backdrop: no vignette, so the panel melts into it. */
+		flat?: boolean;
 	} = $props();
 
-	const tone = $derived(stageBg(bg));
+	const tone = $derived(flat ? { ...stageBg(bg), flat: true } : stageBg(bg));
 	const look = $derived(styleOf(renderStyle));
 	const reduced = prefersReducedMotion();
 
@@ -543,5 +546,34 @@
 		.stage {
 			box-shadow: 6px 6px 0 #ff5b2e;
 		}
+	}
+	/* Backdrop-themed receiver: the panel is part of the page, a quiet frame only. */
+	:global(.page.themed) .stage {
+		border: 1.5px solid var(--pg-frame);
+		box-shadow: none;
+	}
+	:global(.page.themed) .bar {
+		background: transparent;
+		color: var(--pg-fg-soft);
+		border-bottom: 1px dashed var(--pg-frame);
+	}
+	:global(.page.themed) .dot {
+		background: var(--pg-accent);
+	}
+	:global(.page.themed) .ctl button {
+		color: var(--pg-fg);
+		border-color: var(--pg-glass-line);
+	}
+	:global(.page.themed) .ctl button:hover {
+		border-color: var(--pg-hl);
+		color: var(--pg-hl);
+	}
+	:global(.page.themed) .ctl button[aria-pressed='true'] {
+		background: var(--pg-accent);
+		border-color: var(--pg-accent);
+		color: var(--pg-accent-ink);
+	}
+	:global(.page.themed) figcaption {
+		color: var(--pg-fg-faint);
 	}
 </style>

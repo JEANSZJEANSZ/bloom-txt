@@ -1,137 +1,242 @@
 import { describe, expect, it } from 'vitest';
 import {
 	base62,
+	createLink,
+	DAY,
 	fetchShortToken,
-	ID_RE,
 	idCandidates,
-	lookupToken,
+	legacyToken,
 	MAX_TOKEN,
+	NEW_PER_IP_DAY,
+	OPENED_TTL,
+	openLink,
 	RateLimit,
-	randomId,
-	REFRESH_AFTER,
-	requestShortLink,
-	shareToken,
-	SHORT_TTL,
+	SCHEMA,
+	ShortLinker,
 	shortIdFromPath,
-	type KVLike,
+	sweep,
+	UNOPENED_TTL,
+	updateLink,
+	type D1Like,
+	type D1Stmt,
 } from './shortlink';
-import worker from '../../worker/index';
-import { encodeGift } from './share';
-import { sampleGift } from './defaults';
 
-class FakeKV implements KVLike {
-	m = new Map<string, { value: string; metadata: unknown; ttl?: number }>();
-	puts = 0;
-	async getWithMetadata<M>(k: string) {
-		const e = this.m.get(k);
-		return { value: e?.value ?? null, metadata: (e?.metadata ?? null) as M | null };
-	}
-	async put(k: string, value: string, o?: { expirationTtl?: number; metadata?: unknown }) {
-		this.puts++;
-		this.m.set(k, { value, metadata: o?.metadata, ttl: o?.expirationTtl });
-	}
+/* A real SQLite (node:sqlite) behind the D1 surface, so the SQL itself is tested. */
+type Sqlite = { exec(s: string): void; prepare(s: string): { get(...v: unknown[]): unknown; run(...v: unknown[]): { changes: number | bigint } } };
+const SQLITE = 'node:sqlite';
+const { DatabaseSync } = (await import(/* @vite-ignore */ SQLITE)) as { DatabaseSync: new (p: string) => Sqlite };
+function fakeD1(): D1Like & { writes: number; raw: Sqlite } {
+	const raw = new DatabaseSync(':memory:');
+	for (const s of SCHEMA) raw.exec(s);
+	const db = {
+		writes: 0,
+		raw,
+		prepare(sql: string): D1Stmt {
+			let args: unknown[] = [];
+			const st: D1Stmt = {
+				bind(...v) {
+					args = v;
+					return st;
+				},
+				async first<T>() {
+					return ((raw.prepare(sql).get(...(args as never[])) as T) ?? null) as T | null;
+				},
+				async run() {
+					const r = raw.prepare(sql).run(...(args as never[]));
+					db.writes++;
+					return { meta: { changes: Number(r.changes) } };
+				},
+			};
+			return st;
+		},
+	};
+	return db;
+}
+const tok = (n: number) => `N4Ig${'abc'.repeat(n)}`;
+const SESSION = 'S'.repeat(24);
+const T0 = 1_800_000_000_000;
+
+describe('short links (D1)', () => {
+	it('base62 / ids are deterministic', async () => {
+		expect(base62(new Uint8Array([0, 0, 1]), 4)).toBe('1000');
+		const a = await idCandidates('N4Igabc');
+		expect(a).toEqual(await idCandidates('N4Igabc'));
+		expect(a.map((s) => s.length)).toEqual([7, 8, 9, 10]);
+	});
+
+	it('creates a link with a secret; the same session re-copying dedupes with no new row', async () => {
+		const db = fakeD1();
+		const r = await createLink(db, { token: tok(3), session: SESSION }, { ip: '1.1.1.1', now: T0 });
+		expect(r.status).toBe(200);
+		expect(r.body.id).toMatch(/^[0-9A-Za-z]{8,9}$/);
+		// never a legacy (KV) content id
+		expect((await idCandidates(tok(3)))[0]).not.toBe(r.body.id);
+		expect(r.body.secret).toMatch(/^[0-9A-Za-z]{24}$/);
+		const w = db.writes;
+		const again = await createLink(db, { token: tok(3), session: SESSION }, { ip: '1.1.1.1', now: T0 + 1000 });
+		expect(again.body).toEqual({ id: r.body.id });
+		expect(db.writes).toBe(w); // no write at all
+		// the secret is stored hashed
+		const row = db.raw.prepare('SELECT secret FROM links WHERE id = ?').get(r.body.id) as { secret: string };
+		expect(row.secret).not.toBe(r.body.secret);
+	});
+
+	it('PUT updates the same link; unchanged gift = no write; wrong secret/session refused', async () => {
+		const db = fakeD1();
+		const { body } = await createLink(db, { token: tok(3), session: SESSION }, { ip: 'a', now: T0 });
+		const id = body.id!;
+		const ok = await updateLink(db, id, { token: tok(4), secret: body.secret, session: SESSION }, { ip: 'a', now: T0 + 5 });
+		expect(ok).toEqual({ status: 200, body: { id } });
+		expect(await openLink(db, id, { now: T0 + 10 })).toBe(tok(4));
+		const w = db.writes;
+		const same = await updateLink(db, id, { token: tok(4), secret: body.secret, session: SESSION }, { ip: 'a', now: T0 + 20 });
+		expect(same.body.unchanged).toBe(true);
+		expect(db.writes).toBe(w);
+		expect((await updateLink(db, id, { token: tok(5), secret: 'x'.repeat(24), session: SESSION }, { ip: 'a', now: T0 })).status).toBe(403);
+		expect((await updateLink(db, id, { token: tok(5), secret: body.secret, session: 'Z'.repeat(24) }, { ip: 'a', now: T0 })).status).toBe(403);
+		expect((await updateLink(db, 'nope123', { token: tok(5), secret: body.secret, session: SESSION }, { ip: 'a', now: T0 })).status).toBe(404);
+		expect(db.raw.prepare('SELECT COUNT(*) AS n FROM links').get()).toEqual({ n: 1 });
+	});
+
+	it('another session with the same gift gets its own link (edits never leak)', async () => {
+		const db = fakeD1();
+		const a = await createLink(db, { token: tok(3), session: SESSION }, { ip: 'a', now: T0 });
+		const b = await createLink(db, { token: tok(3), session: 'B'.repeat(24) }, { ip: 'b', now: T0 });
+		expect(b.body.id).not.toBe(a.body.id);
+		await updateLink(db, a.body.id!, { token: tok(9), secret: a.body.secret, session: SESSION }, { ip: 'a', now: T0 + 1 });
+		expect(await openLink(db, b.body.id!, { now: T0 + 2 })).toBe(tok(3));
+	});
+
+	it('unopened links last 7 days; the first real open extends to a year; bots do not count', async () => {
+		const db = fakeD1();
+		const { body } = await createLink(db, { token: tok(3), session: SESSION }, { ip: 'a', now: T0 });
+		const id = body.id!;
+		const exp = () => (db.raw.prepare('SELECT expires, opened FROM links WHERE id = ?').get(id) as { expires: number; opened: number | null });
+		expect(exp().expires).toBe(T0 + UNOPENED_TTL);
+		expect(await openLink(db, id, { now: T0 + DAY, bot: true })).toBe(tok(3));
+		expect(exp().opened).toBeNull();
+		expect(await openLink(db, id, { now: T0 + 2 * DAY })).toBe(tok(3));
+		expect(exp()).toEqual({ opened: T0 + 2 * DAY, expires: T0 + 2 * DAY + OPENED_TTL });
+		const w = db.writes;
+		await openLink(db, id, { now: T0 + 3 * DAY });
+		expect(db.writes).toBe(w); // later opens are reads only
+		expect(await openLink(db, id, { now: T0 + 2 * DAY + OPENED_TTL + 1 })).toBeNull();
+		// never opened → gone after a week, and swept
+		const other = await createLink(db, { token: tok(6), session: SESSION }, { ip: 'a', now: T0 });
+		expect(await openLink(db, other.body.id!, { now: T0 + UNOPENED_TTL + 1 })).toBeNull();
+		await sweep(db, T0 + UNOPENED_TTL + 1);
+		expect(db.raw.prepare('SELECT COUNT(*) AS n FROM links').get()).toEqual({ n: 1 });
+	});
+
+	it('caps new links per IP per day; size and format checks', async () => {
+		const db = fakeD1();
+		for (let i = 0; i < NEW_PER_IP_DAY; i++) expect((await createLink(db, { token: tok(i + 1), session: SESSION }, { ip: 'x', now: T0 })).status).toBe(200);
+		const w = db.writes;
+		expect((await createLink(db, { token: tok(99), session: SESSION }, { ip: 'x', now: T0 })).status).toBe(429);
+		expect(db.writes).toBe(w); // refusals don't write
+		expect((await createLink(db, { token: tok(99), session: SESSION }, { ip: 'y', now: T0 })).status).toBe(200);
+		expect((await createLink(db, { token: tok(98), session: SESSION }, { ip: 'x', now: T0 + DAY })).status).toBe(200);
+		expect((await createLink(db, { token: 'a'.repeat(MAX_TOKEN + 1) }, { now: T0 })).status).toBe(413);
+		expect((await createLink(db, { token: 'bad token!' }, { now: T0 })).status).toBe(400);
+		expect((await createLink(db, {}, { now: T0 })).status).toBe(400);
+	});
+
+	it('per-minute limiter', async () => {
+		const db = fakeD1();
+		const limiter = new RateLimit(2);
+		const s = [] as number[];
+		for (let i = 0; i < 3; i++) s.push((await createLink(db, { token: tok(i + 1) }, { ip: 'z', now: T0, limiter })).status);
+		expect(s).toEqual([200, 200, 429]);
+		expect(limiter.allow('z', T0 + 61_000)).toBe(true);
+	});
+
+	it('legacy KV links still open; paths parse', async () => {
+		const kv = { get: async (k: string) => (k === 'g:abcdefg' ? 'N4Igold' : null) };
+		expect(await legacyToken(kv, 'abcdefg')).toBe('N4Igold');
+		expect(await legacyToken(kv, 'zzzzzzz')).toBeNull();
+		expect(await legacyToken(undefined, 'abcdefg')).toBeNull();
+		expect(shortIdFromPath('/g/abc1234')).toBe('abc1234');
+		expect(shortIdFromPath('/g/abc1234/')).toBe('abc1234');
+		expect(shortIdFromPath('/g/ab')).toBeNull();
+		expect(shortIdFromPath('/x/abc1234')).toBeNull();
+	});
+});
+
+/* The client against the real handlers. */
+function server(db: D1Like) {
+	const calls: string[] = [];
+	const f = (async (url: string, init?: RequestInit) => {
+		const path = url.replace('https://b.test', '');
+		const body = JSON.parse(String(init?.body ?? '{}'));
+		calls.push(`${init?.method} ${path}`);
+		const m = path.match(/^\/api\/share\/(\w+)$/);
+		const r = m ? await updateLink(db, m[1], body, { ip: 'c' }) : await createLink(db, body, { ip: 'c' });
+		return new Response(JSON.stringify(r.body), { status: r.status });
+	}) as unknown as typeof fetch;
+	return { f, calls };
+}
+function mem() {
+	const m = new Map<string, string>();
+	return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-const TOKEN = encodeGift(sampleGift());
+describe('ShortLinker (client)', () => {
+	it('one link per session: copy, edit+copy updates, unchanged copy sends nothing', async () => {
+		const db = fakeD1();
+		const { f, calls } = server(db);
+		const store = mem();
+		const l = new ShortLinker('https://b.test', store, f);
+		const u1 = await l.get(tok(3));
+		expect(u1).toMatch(/^https:\/\/b\.test\/g\/\w+$/);
+		expect(await l.get(tok(3))).toBe(u1);
+		expect(calls).toEqual(['POST /api/share']);
+		const u2 = await l.get(tok(4));
+		expect(u2).toBe(u1);
+		expect(calls[1]).toMatch(/^PUT \/api\/share\/\w+$/);
+		// spam-copying the same gift: no more requests
+		await Promise.all([l.get(tok(4)), l.get(tok(4)), l.get(tok(4))]);
+		expect(calls.length).toBe(2);
+		// a reload in the same tab keeps the same link
+		const l2 = new ShortLinker('https://b.test', store, f);
+		expect(l2.known(tok(4))).toBe(u1);
+		expect(await l2.get(tok(5))).toBe(u1);
+		expect(db.raw.prepare('SELECT COUNT(*) AS n FROM links').get()).toEqual({ n: 1 });
+	});
 
-describe('ids', () => {
-	it('base62 is deterministic, fixed length and url-safe', () => {
-		const b = new Uint8Array([1, 2, 3, 250, 255, 7, 9, 11]);
-		expect(base62(b, 7)).toBe(base62(b, 7));
-		expect(base62(b, 7)).toMatch(/^[0-9A-Za-z]{7}$/);
-		expect(base62(new Uint8Array([0]), 6)).toBe('000000');
-		expect(randomId()).toMatch(ID_RE);
+	it('concurrent copies of a new gift share one request', async () => {
+		const db = fakeD1();
+		const { f, calls } = server(db);
+		const l = new ShortLinker('https://b.test', mem(), f);
+		const [a, b] = await Promise.all([l.get(tok(3)), l.get(tok(3))]);
+		expect(a).toBe(b);
+		expect(calls.length).toBe(1);
 	});
-	it('same token → same candidates; different token → different', async () => {
-		const a = await idCandidates(TOKEN);
-		expect(a).toEqual(await idCandidates(TOKEN));
-		expect(a[0]).not.toBe((await idCandidates(TOKEN + 'x'))[0]);
-		expect(a.map((x) => x.length)).toEqual([7, 8, 9, 10]);
-	});
-	it('reads /g/<id> paths only', () => {
-		expect(shortIdFromPath('/g/Ab3dE9x')).toBe('Ab3dE9x');
-		expect(shortIdFromPath('/g/Ab3dE9x/')).toBe('Ab3dE9x');
-		expect(shortIdFromPath('/g/ab')).toBeNull();
-		expect(shortIdFromPath('/x/Ab3dE9x')).toBeNull();
-	});
-});
 
-describe('share / lookup handlers', () => {
-	it('stores with a 1-year TTL and dedupes by content', async () => {
-		const kv = new FakeKV();
-		const a = await shareToken(kv, TOKEN, { now: 1000 });
-		expect(a.status).toBe(200);
-		expect(a.body.id).toMatch(/^[0-9A-Za-z]{7}$/);
-		expect(kv.m.get(`g:${a.body.id}`)?.ttl).toBe(SHORT_TTL);
-		const b = await shareToken(kv, TOKEN, { now: 2000 });
-		expect(b.body.id).toBe(a.body.id);
-		expect(kv.puts).toBe(1); // fresh dedupe hit: no rewrite
-		await shareToken(kv, TOKEN, { now: 1000 + REFRESH_AFTER + 1 });
-		expect(kv.puts).toBe(2); // old hit: renews the year
-		expect(await lookupToken(kv, a.body.id!)).toBe(TOKEN);
-		expect(await lookupToken(kv, 'nope00')).toBeNull();
-		expect(await lookupToken(kv, '../etc')).toBeNull();
-	});
-	it('handles a collision by growing the id', async () => {
-		const kv = new FakeKV();
-		const [c7, c8] = await idCandidates(TOKEN);
-		await kv.put(`g:${c7}`, 'someoneElse');
-		const r = await shareToken(kv, TOKEN);
-		expect(r.body.id).toBe(c8);
-	});
-	it('validates size, charset and rate', async () => {
-		const kv = new FakeKV();
-		expect((await shareToken(kv, '')).status).toBe(400);
-		expect((await shareToken(kv, 'a b<')).status).toBe(400);
-		expect((await shareToken(kv, 'a'.repeat(MAX_TOKEN + 1))).status).toBe(413);
-		const lim = new RateLimit(2);
-		expect((await shareToken(kv, 'aa', { ip: '1', limiter: lim, now: 0 })).status).toBe(200);
-		expect((await shareToken(kv, 'ab', { ip: '1', limiter: lim, now: 1 })).status).toBe(200);
-		expect((await shareToken(kv, 'ac', { ip: '1', limiter: lim, now: 2 })).status).toBe(429);
-		expect((await shareToken(kv, 'ad', { ip: '2', limiter: lim, now: 3 })).status).toBe(200);
-		expect((await shareToken(kv, 'ae', { ip: '1', limiter: lim, now: 61000 })).status).toBe(200);
-	});
-});
-
-describe('worker routes', () => {
-	const env = () => {
-		const kv = new FakeKV();
-		return { kv, env: { LINKS: kv, ASSETS: { fetch: async () => new Response('<html></html>') } } };
-	};
-	it('POST /api/share → id, GET /api/g/<id> → token, unknown → 404', async () => {
-		const { env: e } = env();
-		const r = await worker.fetch(new Request('https://x.test/api/share', { method: 'POST', body: JSON.stringify({ token: TOKEN }) }), e as never);
-		expect(r.status).toBe(200);
-		const { id } = (await r.json()) as { id: string };
-		const g = await worker.fetch(new Request(`https://x.test/api/g/${id}`), e as never);
-		expect(((await g.json()) as { token: string }).token).toBe(TOKEN);
-		expect((await worker.fetch(new Request('https://x.test/api/g/zzzzzzz'), e as never)).status).toBe(404);
-		expect((await worker.fetch(new Request('https://x.test/api/share'), e as never)).status).toBe(405);
-		expect((await worker.fetch(new Request('https://x.test/api/share', { method: 'POST', body: '{' }), e as never)).status).toBe(400);
-		expect(await (await worker.fetch(new Request('https://x.test/anything'), e as never)).text()).toBe('<html></html>');
-	});
-});
-
-describe('client side + fallback', () => {
-	it('returns the short url, or null on any failure (caller keeps the long link)', async () => {
-		const ok = (async () => new Response(JSON.stringify({ id: 'Ab3dE9x' }), { status: 200 })) as unknown as typeof fetch;
-		expect(await requestShortLink(TOKEN, 'https://b.test', ok)).toBe('https://b.test/g/Ab3dE9x');
-		const down = (async () => new Response('nope', { status: 500 })) as unknown as typeof fetch;
-		expect(await requestShortLink(TOKEN, 'https://b.test', down)).toBeNull();
-		const boom = (async () => {
+	it('falls back (null) on network errors and limits; starts fresh when the link expired', async () => {
+		const down = new ShortLinker('https://b.test', mem(), (async () => {
 			throw new Error('offline');
-		}) as unknown as typeof fetch;
-		expect(await requestShortLink(TOKEN, 'https://b.test', boom)).toBeNull();
-		const weird = (async () => new Response(JSON.stringify({ id: '../x' }))) as unknown as typeof fetch;
-		expect(await requestShortLink(TOKEN, 'https://b.test', weird)).toBeNull();
-		const hang = ((_: unknown, o: { signal?: AbortSignal }) =>
-			new Promise((_r, rej) => o.signal?.addEventListener('abort', () => rej(new Error('abort'))))) as unknown as typeof fetch;
-		expect(await requestShortLink(TOKEN, 'https://b.test', hang, 30)).toBeNull();
+		}) as unknown as typeof fetch);
+		expect(await down.get(tok(3))).toBeNull();
+		const limited = new ShortLinker('https://b.test', mem(), (async () => new Response('{"error":"daily limit"}', { status: 429 })) as unknown as typeof fetch);
+		expect(await limited.get(tok(3))).toBeNull();
+		expect(await limited.get('not a token!')).toBeNull();
+		const db = fakeD1();
+		const { f, calls } = server(db);
+		const l = new ShortLinker('https://b.test', mem(), f);
+		const u1 = await l.get(tok(3));
+		db.raw.exec('DELETE FROM links');
+		const u2 = await l.get(tok(4));
+		expect(u2).not.toBeNull();
+		expect(u2).not.toBe(u1);
+		expect(calls.map((c) => c.split(' ')[0])).toEqual(['POST', 'PUT', 'POST']);
 	});
-	it('reads a token back, flags expired links', async () => {
-		const ok = (async () => new Response(JSON.stringify({ token: TOKEN }))) as unknown as typeof fetch;
-		expect(await fetchShortToken('Ab3dE9x', ok)).toBe(TOKEN);
+
+	it('fetchShortToken maps statuses', async () => {
+		const ok = (async () => new Response('{"token":"N4Igabc"}')) as unknown as typeof fetch;
 		const gone = (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch;
-		expect(await fetchShortToken('Ab3dE9x', gone)).toBe('expired');
+		const err = (async () => new Response('', { status: 500 })) as unknown as typeof fetch;
+		expect(await fetchShortToken('abc1234', ok)).toBe('N4Igabc');
+		expect(await fetchShortToken('abc1234', gone)).toBe('expired');
+		expect(await fetchShortToken('abc1234', err)).toBeNull();
 	});
 });

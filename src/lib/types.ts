@@ -69,6 +69,10 @@ export type Cell = {
 	kind: 'stem' | 'leaf' | 'flower' | 'sparkle' | 'heart' | 'critter';
 	/** Packed 0xRRGGBB of `color`, when the renderer already knows it. */
 	rgb?: number;
+	/** 1 = seam: this cell sits just behind another surface (outlined on light paper). */
+	o?: 0 | 1;
+	/** Ghost cell (bouquet thinned behind a lifted flower): glyph only, no fill. */
+	g?: 1;
 };
 
 export type Grid = (Cell | null)[][];

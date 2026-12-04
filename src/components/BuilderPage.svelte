@@ -5,7 +5,7 @@
 	import { COLOR_ORDER, isHexColor, isPresetColor, paintOf, PETAL, petalOf } from '../lib/palette';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { encodeGift, giftHash, giftUrl } from '../lib/share';
-	import { requestShortLink } from '../lib/shortlink';
+	import { ShortLinker } from '../lib/shortlink';
 	import { surpriseBouquet, surpriseCritters } from '../lib/surprise';
 	import { clampDetail, DEFAULT_DETAIL, DEFAULT_STYLE, isRenderStyle, styleOf } from '../lib/look';
 	import { DEFAULT_MUSIC, encodeMusic, musicOf, type Music } from '../lib/music';
@@ -43,7 +43,8 @@
 	import RibbonPicker from './RibbonPicker.svelte';
 	import MusicPicker from './MusicPicker.svelte';
 	import LandingHero from './LandingHero.svelte';
-	import StudioStage, { type MovePhase, type StudioHandle } from './StudioStage.svelte';
+	import StudioStage, { type MovePhase, type StageTool, type StudioHandle } from './StudioStage.svelte';
+	import type { MoveAxis } from '../lib/move3';
 	import SeedTray from './SeedTray.svelte';
 	import BgPicker from './BgPicker.svelte';
 	import Sketchbook from './Sketchbook.svelte';
@@ -143,6 +144,34 @@
 	let status = $state('');
 	let muted = $state(isMuted());
 	let rotating = $state(true);
+	/* Stage tool: a click only selects; MOVE / ROTATE (G / R) show their gizmo. */
+	let tool = $state<StageTool>('select');
+	let axisLock = $state<MoveAxis | null>(null);
+	let more = $state(false);
+	let layersOpen = $state(false);
+	function setTool(t: StageTool) {
+		const next = tool === t ? 'select' : t;
+		tool = next;
+		axisLock = null;
+		more = false;
+		if (next !== 'select') sfx('tick', next === 'move' ? 1.1 : 1.25);
+	}
+	function lockAxis(a: MoveAxis) {
+		if (tool === 'select') tool = 'move';
+		axisLock = axisLock === a ? null : a;
+		sfx('tick', 1.4);
+	}
+	$effect(() => {
+		if (selected < 0 && selDeco < 0 && (tool !== 'select' || axisLock)) {
+			tool = 'select';
+			axisLock = null;
+		}
+	});
+	$effect(() => {
+		void selected;
+		void selDeco;
+		more = false;
+	});
 	let drawing = $state<null | { edit?: number }>(null);
 	let cheats = $state(false);
 	let sheetOpen = $state(false);
@@ -685,7 +714,11 @@
 		const vx = old ? (e.clientX - old.x) / dt : 0;
 		const fling = vy < -0.7 && Math.abs(vy) > Math.abs(vx) * 0.8;
 		if (overStage(e.clientX, e.clientY)) {
-			if (add(g.p, { x: e.clientX, y: e.clientY })) {
+			// Plant it exactly where the live preview showed it.
+			const t = cleanT({ ...(g.p.t ?? {}), ...(stage?.previewT() ?? {}) });
+			const { t: _t, ...rest } = g.p;
+			void _t;
+			if (add(t ? { ...rest, t } : rest, { x: e.clientX, y: e.clientY })) {
 				ghost = null;
 				return;
 			}
@@ -728,7 +761,8 @@
 			const tilt = clampN(g.vx * 1.2, -24, 24);
 			const sc = g.mode === 'fly' ? 0.6 : g.mode === 'home' ? 0.7 : g.over ? 1.12 : 1;
 			ghostEl.style.transform = `translate3d(${g.x.toFixed(1)}px, ${g.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${tilt.toFixed(1)}deg) scale(${sc})`;
-			ghostEl.dataset.over = g.over ? '1' : '0';
+			// Over the stage the live preview takes over: the card fades out of the way.
+			ghostEl.dataset.over = g.over && g.mode === 'drag' && !vaseFull ? '1' : '0';
 		}
 	}
 
@@ -738,42 +772,56 @@
 
 	/* ------------------------------------------------------------ export */
 
-	/* Short link (1 year) for the send tab; the long link is the silent fallback. */
-	const shortCache = new Map<string, string | null>();
-	let shortTok = $state('');
+	/* Short link for the send tab. Made only when you press copy, one link per
+	   maker session (edits update the same link; an unchanged gift sends no
+	   request). The long link is the silent fallback. */
+	const canShort = typeof location !== 'undefined' && /^https?:$/.test(location.protocol);
+	const linker = canShort ? new ShortLinker(location.origin, typeof sessionStorage !== 'undefined' ? sessionStorage : null) : null;
 	let shortUrl = $state<string | null>(null);
+	let shortFor = $state('');
 	let shortBusy = $state(false);
-	$effect(() => {
-		if (chapter !== 4 || !flowers.length || typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return;
-		const tok = encodeGift(gift);
-		shortTok = tok;
-		if (shortCache.has(tok)) {
-			shortUrl = shortCache.get(tok) ?? null;
-			shortBusy = false;
-			return;
-		}
-		shortUrl = null;
-		shortBusy = true;
-		const timer = setTimeout(async () => {
-			const u = await requestShortLink(tok, location.origin);
-			shortCache.set(tok, u);
-			if (shortTok === tok) {
-				shortUrl = u;
-				shortBusy = false;
-			}
-		}, 400);
-		return () => clearTimeout(timer);
-	});
+	const giftTok = $derived(chapter === 4 && flowers.length ? encodeGift(gift) : '');
+	const shortNow = $derived(giftTok && shortFor === giftTok ? shortUrl : (linker?.known(giftTok) ?? null));
+	const shortStale = $derived(!!(shortUrl || linker?.id) && !shortNow);
 
 	async function copyLink(long = false) {
 		if (!flowers.length) return flash('Add at least one flower first.');
-		const url = !long && shortUrl ? shortUrl : giftUrl(gift);
+		const longUrl = giftUrl(gift);
+		const tok = encodeGift(gift);
+		let usedShort = false;
+		const pick = async () => {
+			if (long || !linker) return longUrl;
+			shortBusy = true;
+			const u = await linker.get(tok);
+			shortBusy = false;
+			if (u) {
+				shortUrl = u;
+				shortFor = tok;
+				usedShort = true;
+			}
+			return u ?? longUrl;
+		};
+		let url = '';
 		try {
-			await navigator.clipboard.writeText(url);
+			if (!long && linker && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+				// Keep the user gesture across the network round-trip.
+				const p = pick().then((u) => (url = u));
+				await navigator.clipboard.write([new ClipboardItem({ 'text/plain': p.then((u) => new Blob([u], { type: 'text/plain' })) })]);
+			} else {
+				url = await pick();
+				await navigator.clipboard.writeText(url);
+			}
 			sfx('chime');
-			flash(long || !shortUrl ? 'Long gift link copied — it never expires.' : 'Short gift link copied — send it like a letter.', 3200);
+			flash(usedShort ? 'Short gift link copied — send it like a letter.' : 'Long gift link copied — it never expires.', 3200);
 		} catch {
-			status = url;
+			if (!url) url = await pick().catch(() => longUrl);
+			try {
+				await navigator.clipboard.writeText(url);
+				sfx('chime');
+				flash(usedShort ? 'Short gift link copied — send it like a letter.' : 'Long gift link copied — it never expires.', 3200);
+			} catch {
+				status = url;
+			}
 		}
 	}
 	function previewGift() {
@@ -841,7 +889,28 @@
 			case ' ':
 				return act(replay);
 			case 'Escape':
-				return act(() => select(-1));
+				return act(() => {
+					if (layersOpen) layersOpen = false;
+					else if (more) more = false;
+					else if (axisLock) axisLock = null;
+					else if (tool !== 'select') setTool('select');
+					else select(-1);
+				});
+			case 'g':
+			case 'G':
+				if (i < 0 && selDeco < 0) return;
+				return act(() => setTool('move'));
+			case 'x':
+			case 'X':
+			case 'y':
+			case 'Y':
+			case 'z':
+			case 'Z':
+				if (i < 0 && selDeco < 0) return;
+				return act(() => lockAxis(k.toLowerCase() as MoveAxis));
+			case 'l':
+			case 'L':
+				return act(() => (layersOpen = !layersOpen));
 			case 'p':
 			case 'P':
 				return act(() => (drawing = {}));
@@ -853,6 +922,8 @@
 				return act(() => setMuted(!muted));
 			case 'r':
 			case 'R':
+				// With something selected R is the rotate tool; otherwise it pauses the spin.
+				if (i >= 0 || selDeco >= 0) return act(() => setTool('rotate'));
 				return act(() => (rotating = stage?.toggleRotate() ?? rotating));
 			case ',':
 			case '<':
@@ -975,7 +1046,13 @@
 	] as const;
 
 	const KEYS: [string, string][] = [
-		['drag', 'empty space spins · a flower moves it'],
+		['click', 'select a flower or decoration (drag spins the view)'],
+		['g', 'move tool: X/Y/Z arrows, planes, centre = free'],
+		['r', 'rotate tool (nothing selected: pause / resume spin)'],
+		['x  y  z', 'lock the move / rotation to one axis'],
+		['shift (dragging)', 'snap'],
+		['esc / empty click', 'leave the tool, then deselect'],
+		['l', 'layers: every flower, even buried ones'],
 		['wheel / pinch', 'resize the selected flower'],
 		['← → ↑ ↓', 'nudge (shift = bigger)'],
 		['[  ]', 'twist the head'],
@@ -985,14 +1062,12 @@
 		['0', 'reset placement'],
 		['del', 'remove'],
 		[',  .', 'select previous / next'],
-		['esc', 'deselect'],
 		['⌘Z  ⇧⌘Z', 'undo / redo'],
 		['space', 'replay the bloom'],
 		['p', 'draw a flower'],
 		['s', 'surprise bouquet'],
-		['r', 'pause / resume spin'],
 		['m', 'sound on / off'],
-		['click a decoration', 'select it · drag to move · wheel to resize'],
+		['wheel', 'resize a selected decoration too'],
 		['?', 'this sheet'],
 	];
 
@@ -1058,11 +1133,11 @@
 		<div class="chap send">
 			<button type="button" class="big-send" onclick={() => copyLink()} disabled={!flowers.length}>
 				<span>Copy the gift link</span>
-				<small class="url">{!flowers.length ? 'add a flower first' : shortUrl ? shortUrl.replace(/^https?:\/\//, '') : shortBusy ? 'making a short link…' : `${linkLength.toLocaleString()} characters · everything lives in the link`}</small>
+				<small class="url">{!flowers.length ? 'add a flower first' : shortBusy ? 'making a short link…' : shortNow ? shortNow.replace(/^https?:\/\//, '') : shortStale ? 'edited — copy again to update your short link' : canShort ? 'makes a short link when you copy' : `${linkLength.toLocaleString()} characters · everything lives in the link`}</small>
 			</button>
-			{#if flowers.length && shortUrl}
+			{#if flowers.length && canShort}
 				<div class="links">
-					<p class="fine">Short link lasts 1 year · long link never expires</p>
+					<p class="fine">Short link lasts 1 year after it's first opened · long link never expires</p>
 					<button type="button" class="ink ghost" onclick={() => copyLink(true)}>Copy long link <small>({linkLength.toLocaleString()} chars, works forever)</small></button>
 				</div>
 			{/if}
@@ -1101,6 +1176,10 @@
 			ondeco={selectDeco}
 			{ondecomove}
 			locked={!!ghost}
+			{tool}
+			{axisLock}
+			preview={ghost && ghost.mode === 'drag' && ghost.over && !vaseFull ? { p: ghost.p, x: ghost.tx, y: ghost.ty } : null}
+			ontool={(t) => setTool(t)}
 			anchor={inspectorEl}
 			onselect={select}
 			{onmove}
@@ -1131,11 +1210,20 @@
 				<button type="button" onclick={replay} title="Replay the bloom (space)" aria-label="Replay the bloom">❀</button>
 				<button type="button" onclick={() => (rotating = stage?.toggleRotate() ?? rotating)} aria-pressed={rotating} title="Spin (R)" aria-label="Toggle spin">{rotating ? '⏸' : '⟳'}</button>
 				<button type="button" onclick={() => setMuted(!muted)} aria-pressed={!muted} title="Sound (M)" aria-label={muted ? 'Sound off' : 'Sound on'}>{muted ? '🔇' : '♪'}</button>
+				<button type="button" onclick={() => (layersOpen = !layersOpen)} aria-expanded={layersOpen} title="Layers: every flower and decoration (L)" aria-label="Layers">☰</button>
 				<button type="button" onclick={() => (cheats = true)} title="Shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
 				<button type="button" class="draw-btn" onclick={() => (drawing = {})} title="Draw a flower (P)">✎ Draw a flower</button>
 			</div>
 		</header>
 
+		{#snippet toolBtns()}
+			<span class="sep" aria-hidden="true"></span>
+			<button type="button" class="tool" class:on={tool === 'move'} aria-pressed={tool === 'move'} onclick={() => setTool('move')} title="Move in 3D (G) · X/Y/Z lock an axis · shift snaps">✥ Move</button>
+			<button type="button" class="tool" class:on={tool === 'rotate'} aria-pressed={tool === 'rotate'} onclick={() => setTool('rotate')} title="Rotate (R)">⟳ Rotate</button>
+			{#if tool !== 'select' && axisLock}
+				<button type="button" class="tool lock" onclick={() => (axisLock = null)} title="Axis lock (X/Y/Z) — click to clear">{axisLock.toUpperCase()}</button>
+			{/if}
+		{/snippet}
 		<div class="inspector" bind:this={inspectorEl} aria-live="polite">
 			{#if selD && !sel}
 				<div class="card">
@@ -1174,10 +1262,18 @@
 						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
 						<PctInput value={selD.s ?? 1} min={0.5} max={2} label="Decoration size" onchange={(v) => nudgeDeco(selDeco, 0, 0, v / (selD.s ?? 1))} />
 						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1.1)} aria-label="Bigger">+</button>
-						<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}) })} aria-label="Reset position" title="Back to its spot">⌂</button>
-						<button type="button" onclick={() => dupDeco(selDeco)} aria-label="Duplicate">×2</button>
+						{#if style !== 'retro'}
+							{@render toolBtns()}
+						{/if}
+						<button type="button" class="more-btn" onclick={() => (more = !more)} aria-expanded={more} aria-label="More actions">…</button>
 						<button type="button" class="del" onclick={() => removeDeco(selDeco)} aria-label="Remove">✕</button>
 					</div>
+					{#if more}
+						<div class="irow more">
+							<button type="button" onclick={() => dupDeco(selDeco)}>Duplicate <kbd>D</kbd></button>
+							<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}) })}>Reset spot</button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 			{#if sel}
@@ -1213,15 +1309,46 @@
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
 						<PctInput value={sel.t?.s ?? 1} min={0.5} max={1.8} label="Flower size" onchange={(v) => nudge(selected, 0, 0, v / (sel.t?.s ?? 1))} />
 						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger">+</button>
-						<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲</button>
-						<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳</button>
-						<button type="button" onclick={() => commit(() => setT(selected, {}))} aria-label="Reset position and rotation" title="Back to its spot, unturned">⌂</button>
-						<button type="button" onclick={() => duplicate(selected)} aria-label="Duplicate" title="Duplicate (D)">×2</button>
+						{@render toolBtns()}
+						<button type="button" class="more-btn" onclick={() => (more = !more)} aria-expanded={more} aria-label="More actions">…</button>
 						<button type="button" class="del" onclick={() => remove(selected)} aria-label="Remove">✕</button>
 					</div>
+					{#if more}
+						<div class="irow more">
+							<button type="button" onclick={() => duplicate(selected)}>Duplicate <kbd>D</kbd></button>
+							<button type="button" onclick={() => commit(() => setT(selected, {}))} title="Back to its spot, unturned">Reset <kbd>0</kbd></button>
+							<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲ <kbd>[</kbd></button>
+							<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳ <kbd>]</kbd></button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</div>
+
+		{#if layersOpen}
+			<div class="layers" role="dialog" aria-label="Layers" style:top="{hudH + 8}px">
+				<p class="lh"><b>Layers</b> <span>pick anything, even buried</span> <button type="button" onclick={() => (layersOpen = false)} aria-label="Close layers">✕</button></p>
+				<ol>
+					{#each flowers as f, i (i)}
+						<li>
+							<button type="button" class:on={i === selected} onclick={() => select(i)} style:--c={flowerHex(f)}>
+								<i>{f.custom ? '✎' : '✿'}</i> <span>{flowerName(f)}</span> <small>#{String(i + 1).padStart(2, '0')}</small>
+							</button>
+						</li>
+					{/each}
+					{#each decos as d, i (i)}
+						<li>
+							<button type="button" class:on={i === selDeco && selected < 0} onclick={() => selectDeco(i)} style:--c="#{d.c ?? DECO_META[d.id].color}">
+								<i>✦</i> <span>{DECO_META[d.id].name}</span> <small>✦{String(i + 1).padStart(2, '0')}</small>
+							</button>
+						</li>
+					{/each}
+				</ol>
+				{#if !flowers.length && !decos.length}
+					<p class="fine">Nothing in the vase yet.</p>
+				{/if}
+			</div>
+		{/if}
 
 		{#if flowers.length === 0 && !ghost}
 			<div class="empty" aria-hidden="true">
@@ -1620,6 +1747,120 @@
 	.irow.dots {
 		flex-wrap: wrap;
 	}
+	.irow .sep {
+		width: 1px;
+		align-self: stretch;
+		margin: 0.15rem 0.15rem;
+		background: color-mix(in srgb, var(--s-ink) 35%, transparent);
+	}
+	.irow .tool {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		padding: 0 0.45rem;
+	}
+	.irow .tool.on {
+		background: var(--s-ink);
+		color: var(--s-acid);
+	}
+	.irow .tool.lock {
+		background: var(--s-acid);
+		color: var(--s-ink);
+		min-width: 1.4rem;
+	}
+	.irow.more {
+		flex-wrap: wrap;
+		padding-top: 0.25rem;
+		border-top: 1px dashed color-mix(in srgb, var(--s-ink) 35%, transparent);
+	}
+	.irow.more button {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+	}
+	.irow.more kbd {
+		font-size: 0.6rem;
+		opacity: 0.6;
+		margin-left: 0.2rem;
+	}
+	/* Layers: every flower and decoration, buried or not. */
+	.layers {
+		position: absolute;
+		z-index: 6;
+		right: 0.8rem;
+		width: min(17rem, calc(100% - 1.6rem));
+		max-height: min(60vh, 26rem);
+		overflow: auto;
+		background: var(--s-paper);
+		color: var(--s-ink);
+		border: 2px solid var(--s-ink);
+		box-shadow: 4px 4px 0 var(--s-acid);
+		padding: 0.5rem 0.6rem;
+		animation: pop 0.22s var(--ease-out);
+	}
+	.layers .lh {
+		margin: 0 0 0.4rem;
+		display: flex;
+		align-items: baseline;
+		gap: 0.4rem;
+		font-family: var(--mono);
+		font-size: 0.66rem;
+		text-transform: uppercase;
+		letter-spacing: 0.1em;
+	}
+	.layers .lh span {
+		opacity: 0.55;
+		flex: 1;
+		text-transform: none;
+		letter-spacing: 0;
+	}
+	.layers .lh button {
+		border: 0;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+	}
+	.layers ol {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.15rem;
+	}
+	.layers li button {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		border: 1.5px solid transparent;
+		background: transparent;
+		color: inherit;
+		text-align: left;
+		padding: 0.25rem 0.35rem;
+		cursor: pointer;
+		font-family: var(--serif);
+		font-size: 0.95rem;
+	}
+	.layers li button i {
+		font-style: normal;
+		color: var(--c);
+		-webkit-text-stroke: 0.4px var(--s-ink);
+	}
+	.layers li button span {
+		flex: 1;
+	}
+	.layers li button small {
+		font-family: var(--mono);
+		font-size: 0.62rem;
+		opacity: 0.55;
+	}
+	.layers li button:hover {
+		border-color: var(--s-ink);
+	}
+	.layers li button.on {
+		background: var(--s-ink);
+		color: var(--s-paper);
+	}
 	.irow.dots button {
 		min-width: 0;
 		width: 1.15rem;
@@ -2001,6 +2242,10 @@
 		border: 2px solid #14110f;
 		box-shadow: 6px 8px 0 #ff5b2e;
 		will-change: transform;
+	}
+	.seed-ghost:global([data-over='1']) {
+		opacity: 0;
+		transition: opacity 0.12s ease;
 	}
 	.seed-ghost span {
 		font-family: var(--serif);

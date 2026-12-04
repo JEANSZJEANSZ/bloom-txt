@@ -17,6 +17,8 @@ export function createField(
 		reduced?: boolean;
 		level?: () => number;
 		accent?: string;
+		/** Live glyph colours (page theme): dim glyphs, hot glyphs. */
+		colors?: () => { ink: string; hot: string; hot2: string } | null;
 		/** Offscreen use (video export): fixed size and scroll, the caller drives `step(dt)`. */
 		manual?: { w: number; h: number; dpr: number; scrollY: () => number };
 	} = {},
@@ -118,13 +120,14 @@ export function createField(
 			}
 			const tw = 0.5 + 0.5 * Math.sin(t * (0.8 + g.z) + g.seed * 3);
 			const base = (0.05 + 0.13 * g.z * tw) * intensity * (1 + lvl * 1.4);
+			const pal = opts.colors?.() ?? null;
 			if (hot) {
 				ctx.globalAlpha = Math.min(1, base + g.heat * 0.85);
-				ctx.fillStyle = g.seed % 2 > 1 ? '#d7ff3d' : opts.accent ?? '#ff5b2e';
+				ctx.fillStyle = g.seed % 2 > 1 ? (pal?.hot2 ?? '#d7ff3d') : (pal?.hot ?? opts.accent ?? '#ff5b2e');
 				ctx.fillText(BLOOM[(g.seed | 0) % BLOOM.length], x, y);
 			} else {
-				ctx.globalAlpha = base;
-				ctx.fillStyle = '#f1e9dc';
+				ctx.globalAlpha = pal ? Math.min(1, base * 1.6) : base;
+				ctx.fillStyle = pal?.ink ?? '#f1e9dc';
 				ctx.fillText(g.ch, x, y);
 			}
 		}

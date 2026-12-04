@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import type { FlowerTransform, Grid } from '../lib/types';
+	import type { FlowerTransform, Grid, Placement } from '../lib/types';
 	export type StudioHandle = {
 		getGrid: () => Grid;
 		replay: () => void;
@@ -12,8 +12,14 @@
 		toggleRotate: () => boolean;
 		/** Bounding box of the stage area (drop target). */
 		rect: () => DOMRect | null;
+		/** Where the live drop preview currently sits (commit it on drop). */
+		previewT: () => FlowerTransform | undefined;
 	};
 	export type MovePhase = 'start' | 'move' | 'end';
+	/** Stage tool: select only, move (translate gizmo) or rotate (ring gizmo). */
+	export type StageTool = 'select' | 'move' | 'rotate';
+	/** A seed being dragged in from the tray (client coords). */
+	export type StagePreview = { p: Placement; x: number; y: number };
 </script>
 
 <script lang="ts">
@@ -26,8 +32,9 @@
 	import { pickDeco, pickFlower, renderBouquet as renderBouquet3d } from '../lib/render';
 	import type { Deco, Dress } from '../lib/dress';
 	import { degOf, gizmoHit, GIZMO_CORE, GIZMO_THIN, qFrom, qStore, ringAngle, ringRotate, snapAngle, trackball, type GizmoAxis, type Quat } from '../lib/rot3';
+	import { axisVectors, clampMove, dragDelta, moveGizmo as buildMoveGizmo, moveHit, moveReadout, snapMove, type MoveAxis, type MoveGizmo, type MovePart } from '../lib/move3';
 	import { pickFlowerRetro, renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
-	import type { CritterPlacement, Placement, RenderStyle } from '../lib/types';
+	import type { CritterPlacement, RenderStyle } from '../lib/types';
 	import { emptyGrid } from '../lib/stems';
 
 	let {
@@ -42,6 +49,9 @@
 		selectedDeco = -1,
 		topInset = 0,
 		locked = false,
+		tool = 'select',
+		axisLock = null,
+		preview = null,
 		handle = $bindable(),
 		anchor,
 		onselect,
@@ -51,6 +61,7 @@
 		onrotate,
 		ondeco,
 		ondecomove,
+		ontool,
 	}: {
 		flowers: Placement[];
 		critters?: CritterPlacement[];
@@ -66,6 +77,12 @@
 		topInset?: number;
 		/** Ignore stage gestures (a seed is being dragged in). */
 		locked?: boolean;
+		/** Active tool: clicks only select; move / rotate show their gizmo. */
+		tool?: StageTool;
+		/** Constrain moves (and free rotation) to one world axis (X / Y / Z keys). */
+		axisLock?: MoveAxis | null;
+		/** Live drop preview of a seed being dragged in. */
+		preview?: StagePreview | null;
 		handle?: StudioHandle;
 		/** Element pinned above the selected head (the inspector). */
 		anchor?: HTMLElement;
@@ -76,6 +93,8 @@
 		onrotate?: (on: boolean) => void;
 		ondeco?: (index: number) => void;
 		ondecomove?: (index: number, d: Deco, phase: MovePhase) => void;
+		/** The stage asks to leave the current tool (click on empty stage). */
+		ontool?: (tool: StageTool) => void;
 	} = $props();
 
 	const look = $derived(styleOf(renderStyle));
@@ -154,6 +173,16 @@
 			item.y0 = Math.min(item.y0, giz.y - m);
 			item.y1 = Math.max(item.y1, giz.y + m);
 		}
+		if (mg) {
+			// …and of the move gizmo's arrows.
+			for (const a of ['x', 'y', 'z'] as const) {
+				const [ax, ay] = mg.arrows[a];
+				item.x0 = Math.min(item.x0, mgz.x + ax * 1.2 - 12);
+				item.x1 = Math.max(item.x1, mgz.x + ax * 1.2 + 12);
+				item.y0 = Math.min(item.y0, mgz.y + ay * 1.2 - 12);
+				item.y1 = Math.max(item.y1, mgz.y + ay * 1.2 + 12);
+			}
+		}
 		const W = host?.clientWidth ?? 0;
 		const H = host?.clientHeight ?? 0;
 		if (!cardW || !W) {
@@ -217,7 +246,34 @@
 		headPoint,
 		toggleRotate,
 		rect: () => host?.getBoundingClientRect() ?? null,
+		previewT: () => (preview ? { ...pvT } : undefined),
 	};
+
+	/* Live drop preview: the dragged seed is planted in the bouquet, lifted on
+	   top, and its head chases the pointer, so you see exactly where it lands. */
+	let pvT: FlowerTransform = {};
+	let pvFor: Placement | null = null;
+	let pvPt = $state<{ x: number; y: number } | null>(null);
+	function chasePreview() {
+		if (!preview || !metrics) {
+			if (pvPt) pvPt = null;
+			return;
+		}
+		const h = heads[flowers.length];
+		const c = cellAt(preview.x, preview.y - 18);
+		if (!h || !c || h.cx < -50) return;
+		const right = (c.col - h.cx) * cellWorld;
+		const up = (-(c.row - h.cy) * cellWorld) / 0.55;
+		const k = 0.55;
+		pvT = {
+			...pvT,
+			x: clampMove((pvT.x ?? 0) + right * Math.cos(yaw) * k),
+			z: clampMove((pvT.z ?? 0) + right * Math.sin(yaw) * k),
+			y: clampMove((pvT.y ?? 0) + up * k),
+		};
+		const p = { x: canvasLeft + metrics.padX + (h.cx + 0.5) * metrics.charW, y: canvasTop + metrics.padY + (h.cy + 0.5) * metrics.lineHeight };
+		if (!pvPt || Math.abs(pvPt.x - p.x) > 0.5 || Math.abs(pvPt.y - p.y) > 0.5) pvPt = p;
+	}
 
 	function size() {
 		if (!canvas || !host) return;
@@ -281,7 +337,14 @@
 			growth = Math.min(1, growth + dt / GROW_DURATION);
 			if (growth >= 1) finishGrow();
 		}
-		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot') {
+		if (preview) {
+			vel = 0;
+			if (pvFor !== preview.p) {
+				pvFor = preview.p;
+				pvT = {};
+			}
+		} else pvFor = null;
+		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && gesture?.kind !== 'mv') {
 			yaw += vel * dt;
 			if (autoRotate && selected < 0 && selectedDeco < 0) {
 				const target = reduced ? SLOW_YAW_SPEED : AUTO_YAW_SPEED;
@@ -305,8 +368,10 @@
 			}
 		}
 		const intro = growth < 1 ? 0 : reduced ? 1 : Math.max(0, Math.min(1, (time - grownAt) / 0.85));
+		const liftIdx = preview ? flowers.length : (gesture?.kind === 'move' && gesture.moved) || (gesture?.kind === 'mv' && !gesture.deco) ? gesture.index : -1;
 		const opts = {
-			flowers,
+			flowers: preview ? [...flowers, { ...preview.p, t: { ...(preview.p.t ?? {}), ...pvT } }] : flowers,
+			lift: liftIdx >= 0 ? liftIdx : undefined,
 			critters,
 			critterIntro: intro,
 			animateCritters: !reduced,
@@ -314,15 +379,15 @@
 			complete: growth >= 1,
 			yaw,
 			time,
-			sway: !reduced && gesture?.kind !== 'move' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && !gizmoOn(),
+			sway: !reduced && !preview && gesture?.kind !== 'move' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && gesture?.kind !== 'mv' && !gizmoOn() && !moveOn(),
 			particles: !reduced,
 			cols,
 			rows,
 			ribbon,
 			dress,
-			selected: selected >= 0 ? selected : undefined,
+			selected: preview ? flowers.length : selected >= 0 ? selected : undefined,
 			selectedDeco: selectedDeco >= 0 ? selectedDeco : undefined,
-			holdCamera: gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove' || gesture?.kind === 'rot',
+			holdCamera: !!preview || gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove' || gesture?.kind === 'rot' || gesture?.kind === 'mv',
 			bloomIn,
 		};
 		const out = look === 'retro' ? renderBouquetRetro(opts) : renderBouquet3d(opts);
@@ -336,7 +401,12 @@
 		else drawGridFast(ctx, out.grid, '', metrics, 1, dpr, tone);
 
 		placeGizmo((out as { selBox?: SelBox }).selBox);
-		if (anchor) placeAnchor(anchor, (out as { selBox?: SelBox }).selBox);
+		placeMove();
+		chasePreview();
+		if (anchor) {
+			if (preview) anchor.style.visibility = 'hidden';
+			else placeAnchor(anchor, (out as { selBox?: SelBox }).selBox);
+		}
 
 		const sink = (window as unknown as { __bloomStagePerf?: { times: number[]; stamps: number[] } }).__bloomStagePerf;
 		if (sink) {
@@ -348,7 +418,8 @@
 	/* ------------------------------------------------------------ gestures */
 
 	type Gesture =
-		| { kind: 'spin'; lastX: number; lastT: number; moved: boolean }
+		| { kind: 'spin'; lastX: number; lastT: number; moved: boolean; keep?: boolean }
+		| { kind: 'mv'; part: MovePart; index: number; deco: boolean; x0: number; y0: number; yaw: number; pxX: number; pxY: number; t0: FlowerTransform; d0?: Deco }
 		| { kind: 'move'; index: number; x0: number; y0: number; t0: FlowerTransform; yaw: number; moved: boolean }
 		| { kind: 'pinch'; index: number; d0: number; last: number }
 		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; moved: boolean }
@@ -398,24 +469,35 @@
 			return;
 		}
 		if (startGizmo(e)) return;
+		if (startMove(e)) return;
+		const spin = (keep: boolean) => {
+			gesture = { kind: 'spin', lastX: e.clientX, lastT: performance.now(), moved: false, keep };
+			cursor = 'grabbing';
+		};
 		const dhit = pickD(e.clientX, e.clientY);
 		if (dhit >= 0 && dress?.deco?.[dhit]) {
+			// Click selects. Only the move tool drags the item itself.
+			if (tool === 'move' && dhit === selectedDeco && selected < 0) {
+				gesture = { kind: 'dmove', index: dhit, x0: e.clientX, y0: e.clientY, d0: { ...dress.deco[dhit] }, yaw, moved: false };
+				vel = 0;
+				cursor = 'move';
+				return;
+			}
 			if (dhit !== selectedDeco) ondeco?.(dhit);
-			gesture = { kind: 'dmove', index: dhit, x0: e.clientX, y0: e.clientY, d0: { ...dress.deco[dhit] }, yaw, moved: false };
-			vel = 0;
-			cursor = 'move';
-			return;
+			return spin(true);
 		}
 		const hit = pick(e.clientX, e.clientY);
 		if (hit >= 0) {
+			if (tool === 'move' && hit === selected) {
+				gesture = { kind: 'move', index: hit, x0: e.clientX, y0: e.clientY, t0: { ...(flowers[hit]?.t ?? {}) }, yaw, moved: false };
+				vel = 0;
+				cursor = 'move';
+				return;
+			}
 			if (hit !== selected) onselect?.(hit);
-			gesture = { kind: 'move', index: hit, x0: e.clientX, y0: e.clientY, t0: { ...(flowers[hit]?.t ?? {}) }, yaw, moved: false };
-			vel = 0;
-			cursor = 'move';
-		} else {
-			gesture = { kind: 'spin', lastX: e.clientX, lastT: performance.now(), moved: false };
-			cursor = 'grabbing';
+			return spin(true);
 		}
+		spin(false);
 	}
 
 	function clamp(v: number, lo: number, hi: number) {
@@ -428,13 +510,19 @@
 			if (e.pointerType === 'mouse' && !locked && growth >= 1) {
 				const part = gizmoPart(e.clientX, e.clientY, false);
 				if (part !== gHover) gHover = part;
-				if (part) cursor = 'move';
+				const mpart = movePart(e.clientX, e.clientY, false);
+				if (mpart !== mHover) mHover = mpart;
+				if (part || mpart) cursor = 'move';
 				else hoverPick(e.clientX, e.clientY);
 			}
 			return;
 		}
 		if (gesture.kind === 'rot') {
 			moveGizmo(gesture, e);
+			return;
+		}
+		if (gesture.kind === 'mv') {
+			dragMove(gesture, e);
 			return;
 		}
 		if (gesture.kind === 'pinch') {
@@ -468,19 +556,22 @@
 				gesture.moved = true;
 				ondecomove?.(gesture.index, gesture.d0, 'start');
 			}
-			const right = dCols * cellWorld;
-			const up = (-dRows * cellWorld) / 0.55;
+			void dCols;
+			void dRows;
+			const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw);
 			const d = gesture.d0;
+			const snap = e.shiftKey;
 			ondecomove?.(
 				gesture.index,
 				{
 					...d,
-					x: clamp((d.x ?? 0) + right * Math.cos(gesture.yaw), -0.8, 0.8),
-					z: clamp((d.z ?? 0) + right * Math.sin(gesture.yaw), -0.8, 0.8),
-					y: clamp((d.y ?? 0) + up, -0.8, 0.8),
+					x: clampMove(snapMove((d.x ?? 0) + dd.x, snap)),
+					z: clampMove(snapMove((d.z ?? 0) + dd.z, snap)),
+					y: clampMove(snapMove((d.y ?? 0) + dd.y, snap)),
 				},
 				'move',
 			);
+			gReadout = moveReadout(axisLock ?? 'free', dd, snap);
 			return;
 		}
 		// Move a flower: screen delta → world offset along the camera's right/up axes.
@@ -494,16 +585,19 @@
 			gesture.moved = true;
 			onmove?.(gesture.index, gesture.t0, 'start');
 		}
-		const right = dCols * cellWorld;
-		const up = (-dRows * cellWorld) / 0.55;
+		void dCols;
+		void dRows;
+		const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw);
 		const t = gesture.t0;
+		const snap = e.shiftKey;
 		const next: FlowerTransform = {
 			...t,
-			x: clamp((t.x ?? 0) + right * Math.cos(gesture.yaw), -0.8, 0.8),
-			z: clamp((t.z ?? 0) + right * Math.sin(gesture.yaw), -0.8, 0.8),
-			y: clamp((t.y ?? 0) + up, -0.8, 0.8),
+			x: clampMove(snapMove((t.x ?? 0) + dd.x, snap)),
+			z: clampMove(snapMove((t.z ?? 0) + dd.z, snap)),
+			y: clampMove(snapMove((t.y ?? 0) + dd.y, snap)),
 		};
 		onmove?.(gesture.index, next, 'move');
+		gReadout = moveReadout(axisLock ?? 'free', dd, snap);
 	}
 
 	let hoverAt = 0;
@@ -532,17 +626,28 @@
 		}
 		gesture = null;
 		cursor = 'grab';
+		if (g.kind === 'mv') {
+			gReadout = '';
+			mDrag = null;
+			if (g.deco) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0!, 'end');
+			else onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
+			return;
+		}
 		if (g.kind === 'rot') {
 			gReadout = '';
 			gDrag = null;
 			if (g.deco) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0!, 'end');
 			else onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
 		} else if (g.kind === 'dmove') {
+			gReadout = '';
 			if (g.moved) ondecomove?.(g.index, dress?.deco?.[g.index] ?? g.d0, 'end');
 		} else if (g.kind === 'move') {
+			gReadout = '';
 			if (g.moved) onmove?.(g.index, flowers[g.index]?.t ?? {}, 'end');
-		} else if (!g.moved) {
-			onselect?.(-1);
+		} else if (!g.moved && !g.keep) {
+			// Empty stage: first leave the tool, then drop the selection.
+			if (tool !== 'select' && (selected >= 0 || selectedDeco >= 0)) ontool?.('select');
+			else onselect?.(-1);
 		}
 	}
 
@@ -577,7 +682,10 @@
 	const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
 	function gizmoOn() {
-		return !locked && growth >= 1 && (selected >= 0 || (selectedDeco >= 0 && look !== 'retro'));
+		return tool === 'rotate' && !locked && !preview && growth >= 1 && (selected >= 0 || (selectedDeco >= 0 && look !== 'retro'));
+	}
+	function moveOn() {
+		return tool === 'move' && !locked && !preview && growth >= 1 && (selected >= 0 || (selectedDeco >= 0 && look !== 'retro'));
 	}
 
 	function placeGizmo(box: SelBox | undefined) {
@@ -621,8 +729,9 @@
 	}
 
 	function startGizmo(e: PointerEvent): boolean {
-		const part = gizmoPart(e.clientX, e.clientY, e.pointerType === 'touch');
+		let part = gizmoPart(e.clientX, e.clientY, e.pointerType === 'touch');
 		if (!part) return false;
+		if (part === 'ball' && axisLock) part = axisLock;
 		const deco = selected < 0 && selectedDeco >= 0;
 		const index = deco ? selectedDeco : selected;
 		const d0 = deco ? dress?.deco?.[index] : undefined;
@@ -672,6 +781,96 @@
 		}
 	}
 
+	/* ---------------------------------------------------------- move gizmo */
+
+	/** Move gizmo centre (host px); `mg` is the drawn gizmo (null = hidden). */
+	const mgz = { x: 0, y: 0, yaw: NaN, len: 0 };
+	let mg = $state<MoveGizmo | null>(null);
+	let mgEl = $state<SVGSVGElement>();
+	let mHover = $state<MovePart | null>(null);
+	let mDrag = $state<MovePart | null>(null);
+
+	/** Pixels per world unit (horizontal, vertical) at the current zoom. */
+	function pxPerWorld(): { pxX: number; pxY: number } {
+		const r = canvas?.getBoundingClientRect();
+		const sx = r && metrics ? r.width / metrics.width : 1;
+		const cw = Math.max(1e-4, cellWorld);
+		return { pxX: (sx * (metrics?.charW ?? 8)) / cw, pxY: (sx * (metrics?.lineHeight ?? 16) * 0.55) / cw };
+	}
+	/** Dragging the item body: free in the screen plane, or along the locked axis. */
+	function bodyDelta(dx: number, dy: number, yawAt: number) {
+		const { pxX, pxY } = pxPerWorld();
+		return dragDelta(axisLock ?? 'free', dx, dy, yawAt, pxX, pxY);
+	}
+
+	function placeMove() {
+		const h = selected >= 0 ? heads[selected] : selectedDeco >= 0 ? decoHeads[selectedDeco] : undefined;
+		if (!moveOn() || !h || h.cx <= -50 || !metrics) {
+			if (mg) mg = null;
+			if (mgEl) mgEl.style.visibility = 'hidden';
+			return;
+		}
+		const { padX, padY, charW, lineHeight } = metrics;
+		mgz.x = canvasLeft + padX + (h.cx + 0.5) * charW;
+		mgz.y = canvasTop + padY + (h.cy + 0.5) * lineHeight;
+		const W = host?.clientWidth ?? 600;
+		const L = Math.round(Math.max(coarse ? 64 : 52, Math.min(96, W * 0.16)));
+		const g = gesture?.kind === 'mv' ? gesture : null;
+		const yawNow = g ? g.yaw : yaw;
+		if (!mg || Math.abs(yawNow - mgz.yaw) > 0.004 || L !== mgz.len) {
+			const { pxX, pxY } = pxPerWorld();
+			mgz.yaw = yawNow;
+			mgz.len = L;
+			mg = buildMoveGizmo(axisVectors(yawNow, pxX, pxY), L);
+		}
+		if (mgEl) {
+			mgEl.style.transform = `translate3d(${mgz.x.toFixed(1)}px, ${mgz.y.toFixed(1)}px, 0)`;
+			mgEl.style.visibility = 'visible';
+		}
+	}
+
+	function movePart(cx: number, cy: number, touch: boolean): MovePart | null {
+		if (!mg || !moveOn()) return null;
+		const p = hostPt(cx, cy);
+		return moveHit(mg, p.x - mgz.x, p.y - mgz.y, touch || coarse ? 18 : 9);
+	}
+
+	function startMove(e: PointerEvent): boolean {
+		let part = movePart(e.clientX, e.clientY, e.pointerType === 'touch');
+		if (!part) return false;
+		if (part === 'free' && axisLock) part = axisLock;
+		const deco = selected < 0 && selectedDeco >= 0;
+		const index = deco ? selectedDeco : selected;
+		const d0 = deco ? dress?.deco?.[index] : undefined;
+		if (deco && !d0) return false;
+		const t0 = deco ? {} : { ...(flowers[index]?.t ?? {}) };
+		try {
+			host?.setPointerCapture(e.pointerId);
+		} catch {
+			/* not capturable */
+		}
+		const { pxX, pxY } = pxPerWorld();
+		gesture = { kind: 'mv', part, index, deco, x0: e.clientX, y0: e.clientY, yaw, pxX, pxY, t0, d0: d0 ? { ...d0 } : undefined };
+		vel = 0;
+		mDrag = part;
+		gReadout = moveReadout(part, { x: 0, y: 0, z: 0 }, false);
+		if (deco) ondecomove?.(index, d0!, 'start');
+		else onmove?.(index, t0, 'start');
+		return true;
+	}
+
+	function dragMove(g: Extract<Gesture, { kind: 'mv' }>, e: PointerEvent) {
+		const dd = dragDelta(g.part, e.clientX - g.x0, e.clientY - g.y0, g.yaw, g.pxX, g.pxY);
+		const snap = e.shiftKey;
+		const o = g.deco && g.d0 ? g.d0 : g.t0;
+		const nx = clampMove(snapMove((o.x ?? 0) + dd.x, snap && dd.x !== 0));
+		const ny = clampMove(snapMove((o.y ?? 0) + dd.y, snap && dd.y !== 0));
+		const nz = clampMove(snapMove((o.z ?? 0) + dd.z, snap && dd.z !== 0));
+		gReadout = moveReadout(g.part, { x: nx - (o.x ?? 0), y: ny - (o.y ?? 0), z: nz - (o.z ?? 0) }, snap);
+		if (g.deco && g.d0) ondecomove?.(g.index, { ...g.d0, x: nx, y: ny, z: nz }, 'move');
+		else onmove?.(g.index, { ...g.t0, x: nx, y: ny, z: nz }, 'move');
+	}
+
 	let ro: ResizeObserver | undefined;
 	let io: IntersectionObserver | undefined;
 
@@ -719,7 +918,7 @@
 	onpointercancel={onPointerUp}
 	role="application"
 	aria-roledescription="bouquet stage"
-	aria-label="Your bouquet. Drag empty space to spin it, drag a flower to move it, scroll to resize the selected flower. Press ? for shortcuts."
+	aria-label="Your bouquet. Click a flower to select it, drag to spin. G moves the selected flower, R rotates it, X Y Z lock an axis, scroll resizes it. Press ? for shortcuts."
 >
 	<canvas bind:this={canvas}></canvas>
 	{#if gR}
@@ -744,6 +943,37 @@
 				<text class="read" y={-gR - 8} text-anchor="middle">{gReadout}</text>
 			{/if}
 		</svg>
+	{/if}
+	{#if mg}
+		{@const L = mg.length * 1.5 + 24}
+		<svg bind:this={mgEl} class="gizmo mover" width={L * 2} height={L * 2} viewBox="{-L} {-L} {L * 2} {L * 2}" aria-hidden="true">
+			{#each ['xy', 'xz', 'yz'] as const as pl (pl)}
+				{@const sq = mg.planes[pl]}
+				{#if sq}
+					<polygon class="plane {pl}" class:hot={mHover === pl || mDrag === pl} points={sq.map((p) => p.join(',')).join(' ')} />
+				{/if}
+			{/each}
+			{#each ['x', 'y', 'z'] as const as a (a)}
+				{@const [ax, ay] = mg.arrows[a]}
+				{@const l = Math.hypot(ax, ay) || 1}
+				{@const ux = ax / l}
+				{@const uy = ay / l}
+				<g class="arrow {a}" class:hot={mHover === a || mDrag === a || axisLock === a} class:dim={!!axisLock && axisLock !== a}>
+					<line x1={ax * 0.2} y1={ay * 0.2} x2={ax - ux * 8} y2={ay - uy * 8} />
+					<polygon points="{ax + ux * 4},{ay + uy * 4} {ax - ux * 8 - uy * 5},{ay - uy * 8 + ux * 5} {ax - ux * 8 + uy * 5},{ay - uy * 8 - ux * 5}" />
+					<text class="lbl" x={ax + ux * 14} y={ay + uy * 14 + 4} text-anchor="middle">{a}</text>
+				</g>
+			{/each}
+			<circle class="free" class:hot={mHover === 'free' || mDrag === 'free'} r={coarse ? 13 : 9} />
+			{#if gReadout}
+				<text class="read" y={-mg.length - 26} text-anchor="middle">{gReadout}</text>
+			{/if}
+		</svg>
+	{/if}
+	{#if preview && pvPt}
+		<div class="drop-at" style:transform="translate3d({pvPt.x.toFixed(1)}px, {pvPt.y.toFixed(1)}px, 0)" aria-hidden="true">
+			<span>plant here</span>
+		</div>
 	{/if}
 </div>
 
@@ -834,9 +1064,103 @@
 		font-weight: 700;
 		letter-spacing: 0.06em;
 	}
+	/* Move gizmo: X/Y/Z arrows, plane squares, a free centre handle. */
+	.mover .arrow line {
+		stroke-width: 2.4;
+		stroke-linecap: round;
+		stroke-dasharray: 1 3.5;
+	}
+	.mover .arrow polygon {
+		stroke: none;
+	}
+	.mover .arrow.hot line {
+		stroke-width: 4;
+		stroke-dasharray: none;
+	}
+	.mover .arrow.dim {
+		opacity: 0.3;
+	}
+	.mover .arrow .lbl {
+		stroke: none;
+	}
+	.mover .plane {
+		stroke-width: 1.2;
+		opacity: 0.55;
+	}
+	.mover .plane.hot {
+		opacity: 0.95;
+	}
+	/* A plane square takes the colour of the axis it does NOT move along. */
+	.mover .plane.xy {
+		fill: rgba(77, 163, 255, 0.28);
+		stroke: #4da3ff;
+	}
+	.mover .plane.xz {
+		fill: rgba(62, 230, 107, 0.28);
+		stroke: #3ee66b;
+	}
+	.mover .plane.yz {
+		fill: rgba(255, 77, 92, 0.28);
+		stroke: #ff4d5c;
+	}
+	.mover .free {
+		fill: rgba(255, 255, 255, 0.12);
+		stroke: rgba(255, 255, 255, 0.85);
+		stroke-width: 1.5;
+		stroke-dasharray: 2 2.5;
+	}
+	.mover .free.hot {
+		fill: rgba(255, 255, 255, 0.3);
+		stroke-dasharray: none;
+	}
+	.drop-at {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 0;
+		height: 0;
+		pointer-events: none;
+	}
+	.drop-at::before {
+		content: '';
+		position: absolute;
+		left: -22px;
+		top: -22px;
+		width: 44px;
+		height: 44px;
+		border: 2px dashed var(--accent, #ff5b2e);
+		border-radius: 50%;
+		animation: drop-spin 3s linear infinite;
+	}
+	.drop-at span {
+		position: absolute;
+		left: 0;
+		top: 28px;
+		translate: -50% 0;
+		white-space: nowrap;
+		font: 600 10px/1 var(--mono, monospace);
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+		color: #fff;
+		background: rgba(11, 14, 20, 0.72);
+		padding: 3px 6px;
+	}
+	@keyframes drop-spin {
+		to {
+			rotate: 1turn;
+		}
+	}
 	@media (pointer: coarse) {
 		.gizmo .ring {
 			stroke-width: 3;
+		}
+		.mover .arrow line {
+			stroke-width: 3.2;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.drop-at::before {
+			animation: none;
 		}
 	}
 </style>

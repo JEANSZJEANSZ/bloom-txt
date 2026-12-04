@@ -74,7 +74,7 @@
 			if (!r.width && !r.height) continue;
 			chars.push({ x: r.left - base.left, y: r.top + r.height / 2 - base.top, ch: el.textContent ?? '' });
 		}
-		return { chars, font, color: '#14110f' };
+		return { chars, font, color: cs.getPropertyValue('--pg-card-ink').trim() || '#14110f' };
 	}
 
 	handle = {
@@ -148,10 +148,10 @@
 <style>
 	.letter {
 		position: relative;
-		background: #f1e9dc;
-		color: #14110f;
-		border: 3px solid #14110f;
-		box-shadow: 10px 10px 0 #ff5b2e;
+		background: var(--pg-card, #f1e9dc);
+		color: var(--pg-card-ink, #14110f);
+		border: 3px solid var(--pg-card-ink, #14110f);
+		box-shadow: 10px 10px 0 var(--pg-accent, #ff5b2e);
 		padding: clamp(1.1rem, 3vw, 2rem) clamp(1.1rem, 3vw, 2.1rem) 1.2rem;
 	}
 	header {
@@ -165,8 +165,8 @@
 		margin-bottom: 1rem;
 	}
 	.no {
-		background: #14110f;
-		color: #f1e9dc;
+		background: var(--pg-card-ink, #14110f);
+		color: var(--pg-card, #f1e9dc);
 		padding: 0.12rem 0.4rem;
 	}
 	.occ {
@@ -179,7 +179,7 @@
 		height: 2rem;
 		display: grid;
 		place-items: center;
-		border: 2px dashed #14110f;
+		border: 2px dashed var(--pg-card-ink, #14110f);
 		background: #d7ff3d;
 		font-size: 1rem;
 		transform: rotate(6deg);
@@ -227,13 +227,14 @@
 		margin-top: 0.8rem;
 		font-family: var(--mono);
 		font-size: 0.7rem;
-		color: rgba(20, 17, 15, 0.35);
+		color: var(--pg-card-ink, #14110f);
+		opacity: 0.4;
 		overflow: hidden;
 		white-space: nowrap;
 	}
 	@media (max-width: 700px) {
 		.letter {
-			box-shadow: 6px 6px 0 #ff5b2e;
+			box-shadow: 6px 6px 0 var(--pg-accent, #ff5b2e);
 		}
 	}
 </style>

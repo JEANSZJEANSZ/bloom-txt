@@ -7,7 +7,7 @@
 	const cur = $derived(bgOf(bg));
 	const HINT = {
 		none: 'dark backdrop: glyphs glow',
-		darken: 'light backdrop: ink deepens, keeps its hue, stays crisp',
+		paper: 'light backdrop: vivid inks on paper, same-hue outlines',
 		lighten: 'coloured backdrop: ink lifts off it, keeps its hue',
 	} as const;
 	const hsl = $derived(hexHsl(cur));

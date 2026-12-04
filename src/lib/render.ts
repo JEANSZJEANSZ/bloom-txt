@@ -67,6 +67,13 @@ export type RenderOptions = {
 	selectedDeco?: number;
 	/** Keep the previous camera for this grid (no re-fit while dragging a flower). */
 	holdCamera?: boolean;
+	/**
+	 * Flower being dragged / moved: drawn on top of everything with an accent
+	 * outline, while the rest of the bouquet thins to ghost glyphs.
+	 */
+	lift?: number;
+	/** Outline the selected flower through whatever covers it (default true). */
+	xray?: boolean;
 	/** Per-flower bloom override (0 = bud, 1 = open), e.g. a freshly added flower. */
 	bloomIn?: { index: number; t: number }[];
 	/** Test hook: draw only these layers ('flowers' = petals only, for depth checks). */
@@ -371,6 +378,7 @@ function decosFor(scene: Scene3, sceneKey: string, sp: number, dress?: Dress): D
  * mixed punctuation.
  */
 const RAMP = '.:-=+*#%@';
+let selMaskBuf = new Uint8Array(0);
 const SHADE_Q = 40;
 /** Depth band (world units) treated as one surface when resolving a cell. */
 const SURF_EPS = 0.015;
@@ -728,6 +736,14 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	// Each point covers two cells side by side: glyph cells are ~1.8× taller
 	// than wide, so this keeps surfaces solid with half the points.
 	const flowerZ = opts._depth ? new Float32Array(cols * rows).fill(-Infinity) : null;
+	const liftI = opts.lift !== undefined && opts.lift >= 0 && opts.lift < n ? opts.lift : -1;
+	const xrayI = liftI >= 0 ? liftI : opts.xray !== false && opts.selected !== undefined && opts.selected >= 0 && opts.selected < n ? opts.selected : -1;
+	if (xrayI >= 0) {
+		if (selMaskBuf.length < cols * rows) selMaskBuf = new Uint8Array(cols * rows);
+		else selMaskBuf.fill(0, 0, cols * rows);
+	}
+	const SELM = selMaskBuf;
+	let selMark = false;
 	const splat = (
 		wx: number,
 		wy: number,
@@ -776,6 +792,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		const rB = row1 >= rows ? rows - 1 : row1;
 		const cA = col0 < 0 ? 0 : col0;
 		const cB = col0 + 1 >= cols ? cols - 1 : col0 + 1;
+		if (selMark) for (let row = rA; row <= rB; row++) for (let col = cA; col <= cB; col++) SELM[row * cols + col] = 1;
 		if (flowerZ && kind === KIND_FLOWER) for (let row = rA; row <= rB; row++) for (let col = cA; col <= cB; col++) { const idx = row * cols + col; if (depth > flowerZ[idx]) flowerZ[idx] = depth; }
 		let mx = nx * cy + nz * sy;
 		let my = ny;
@@ -907,7 +924,10 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		// Heads on the far side mostly peek through gaps: half the points will do.
 		const bz = -b.x * sy + b.z * cy;
 		const bny = -m[3] * sy + m[5] * cy;
-		const stride = bz < -0.12 && bny < -0.2 ? 2 : 1;
+		const stride = bz < -0.12 && bny < -0.2 && fi !== xrayI ? 2 : 1;
+		// A lifted flower wins every depth test: it floats over the bunch.
+		const fBias = fi === liftI ? 4 : 0;
+		selMark = fi === xrayI;
 		for (let i = 0; i < count; i += stride) {
 			const k = i * 3;
 			const lx = (P0[k] + (P1[k] - P0[k]) * tt) * size;
@@ -928,8 +948,9 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			nz /= nl;
 			const slot = S[i];
 			const glow = slot === SLOT_FILAMENT || slot === SLOT_ANTHER ? 0.55 : 0;
-			splat(wx, wy, wz, nx, ny, nz, pal[slot], KIND_FLOWER, glow, T[i], fi + 1);
+			splat(wx, wy, wz, nx, ny, nz, pal[slot], KIND_FLOWER, glow, T[i], fi + 1, fBias);
 		}
+		selMark = false;
 	}
 
 	// Resolve accumulated samples into one averaged sample per cell.
@@ -1073,8 +1094,11 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	// Cells → glyphs and shaded colours. Cells just behind a depth edge (or a
 	// different flower) get a dark seam so overlapping heads separate cleanly.
 	const grid = emptyGrid(cols, rows);
-	const selId =
-		opts.selected !== undefined && opts.selected >= 0 && opts.selected < n
+	const liftId = liftI >= 0 ? liftI + 1 : 0;
+	const xrayId = xrayI >= 0 ? xrayI + 1 : 0;
+	const selId = liftId
+		? liftId
+		: opts.selected !== undefined && opts.selected >= 0 && opts.selected < n
 			? opts.selected + 1
 			: opts.selectedDeco !== undefined && opts.selectedDeco >= 0
 				? DECO_SID + opts.selectedDeco
@@ -1110,7 +1134,19 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			const rgb = RGB[idx];
 			const q = Math.max(5, Math.min(56, Math.round((0.3 + 1.05 * s) * SHADE_Q) + ((rgb >> 16) + ((rgb >> 8) & 255) + (rgb & 255) > 690 ? 5 : 0)));
 			const gl = 0.28 + s * 0.8;
-			const ri = gl <= 0 ? 0 : gl >= 1 ? RAMP.length - 1 : Math.floor(gl * RAMP.length);
+			let ri = gl <= 0 ? 0 : gl >= 1 ? RAMP.length - 1 : Math.floor(gl * RAMP.length);
+			if (xrayId && id !== xrayId && SELM[idx]) {
+				// X-ray: the hidden part of the selected / lifted flower's silhouette
+				// shows as a dotted accent outline through whatever covers it.
+				const out =
+					(c > 0 && !SELM[idx - 1]) || (c < cols - 1 && !SELM[idx + 1]) || (r > 0 && !SELM[idx - cols]) || (r < rows - 1 && !SELM[idx + cols]);
+				if (out && ((c + r) & 1) === 0) {
+					row[c] = { ch: ':', color: SELECT_HEX, kind: 'flower', rgb: SELECT_RGB };
+					continue;
+				}
+			}
+			// While a flower is lifted, the rest of the bouquet thins to ghost glyphs.
+			if (liftId && id !== liftId) ri = ri > 1 ? 1 : 0;
 			if (selId && id === selId) {
 				// Selected flower: a crisp accent outline around its silhouette.
 				const rim =
@@ -1123,7 +1159,9 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 					continue;
 				}
 			}
-			row[c] = { ch: RAMP[ri], color: shadeRgbStr(rgb, q), kind: KIND_NAMES[KIND[idx]], rgb: shadedRgb(rgb, q) };
+			const cellOut: Cell = { ch: RAMP[ri], color: shadeRgbStr(rgb, q), kind: KIND_NAMES[KIND[idx]], rgb: shadedRgb(rgb, q), o: edge && KIND[idx] === KIND_FLOWER ? 1 : 0 };
+			if (liftId && id !== liftId) cellOut.g = 1;
+			row[c] = cellOut;
 		}
 	}
 	const pickOn = opts.pick !== false;

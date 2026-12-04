@@ -74,15 +74,16 @@ Example path (the token is shorter once compressed):
 
 Open the same origin with no hash (or `#/`) to use the builder. “Preview the gift” in the builder jumps to the reveal page for the bouquet you are editing.
 
-### Short links (optional, Cloudflare Worker + KV)
+### Short links (optional, Cloudflare Worker + D1)
 
-`worker/index.ts` adds short gift links on top of the static app (`wrangler.jsonc` binds it):
+`worker/index.ts` adds short gift links on top of the static app (`wrangler.jsonc` binds it). Links live in Cloudflare D1 (binding `DB`, schema in `migrations/`); older links made with Workers KV (binding `LINKS`) stay readable.
 
-- `POST /api/share {"token": "..."}` → `{"id": "eG1q3GO"}`: stores the token in Workers KV (binding `LINKS`) under a 7-character base62 id derived from the token's SHA-256, so the same gift always gets the same id. Tokens over 64 KB get 413; about 30 shares per minute per IP.
-- `GET /g/<id>` serves the app with the token embedded, and an `og:title` of “A letter in flowers for <name>”.
-- Short links expire after **1 year** (`expirationTtl`, renewed when the same gift is shared again after 30 days). An expired id shows a “this short link has expired, ask the sender for the long link” page.
+- A short link is made only when you press **Copy** on the Send tab — never in the background. `POST /api/share {"token", "session"}` → `{"id", "secret"}`.
+- One link per maker session: the tab keeps the id and an edit secret in `sessionStorage`. Copying again after edits sends `PUT /api/share/<id>` with the secret, so the same link updates. Copying an unchanged gift sends nothing at all.
+- Limits: 20 new links per IP per day, 3000 per day overall, 300 edits per IP per day, about 30 requests a minute per IP, 64 KB per token. Over a limit, the Send tab quietly copies the long link instead.
+- Lifetime: a link nobody has opened yet lasts **7 days**; the first real open (link-preview bots don't count) extends it to **1 year from then**. A daily cron deletes expired rows. An expired id shows a "this short link has expired, ask the sender for the long link" page.
 
-The long `#/gift/` link never expires and needs no server. Without the worker (any static host, or offline) the Send tab just shows the long link. To deploy: `npx wrangler kv namespace create bloom-links`, put the id in `wrangler.jsonc`, then `npm run build && npx wrangler deploy`.
+The long `#/gift/` link never expires and needs no server. Without the worker (any static host, or offline) the Send tab just copies the long link. To deploy: `npx wrangler d1 create bloom-links`, put the id in `wrangler.jsonc`, `npx wrangler d1 migrations apply bloom-links --remote`, then `npm run build && npx wrangler deploy`.
 
 For screenshots and automation, add `?open=1` to skip the sealed envelope and start the bloom:
 

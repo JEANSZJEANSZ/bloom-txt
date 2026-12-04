@@ -1,12 +1,14 @@
 /**
  * Bloom.txt worker: static app + short gift links.
- *   POST /api/share {token}  → {id}          (KV, 1-year TTL, deduped by content)
- *   GET  /api/g/<id>         → {token} | 404
+ *   POST /api/share {token, session}            → {id, secret}   (D1; 7 days until first opened)
+ *   PUT  /api/share/<id> {token, secret, session} → {id}          (same link, edited gift)
+ *   GET  /api/g/<id>         → {token} | 404      (first real open → 1 year)
+ *   cron (daily)             → sweep expired rows
  *   GET  /g/<id>             → the app, with the token (or "expired") in a meta tag
  * Everything else is served from the static assets.
  */
 import { decompressFromEncodedURIComponent } from 'lz-string';
-import { lookupToken, RateLimit, shareToken, shortIdFromPath, type KVLike } from '../src/lib/shortlink';
+import { BOT_UA, createLink, legacyToken, openLink, RateLimit, shortIdFromPath, sweep, updateLink, type D1Like, type KVLike } from '../src/lib/shortlink';
 
 // Minimal Workers runtime types (wrangler bundles this file; no workers-types dependency).
 type Fetcher = { fetch(req: Request): Promise<Response> };
@@ -14,7 +16,8 @@ type RewriterEl = { prepend(c: string, o?: { html: boolean }): void; append(c: s
 declare const HTMLRewriter: { new (): { on(sel: string, h: { element(el: RewriterEl): void }): InstanceType<typeof HTMLRewriter>; transform(r: Response): Response } };
 interface Env {
 	ASSETS: Fetcher;
-	LINKS: unknown;
+	LINKS?: unknown;
+	DB: unknown;
 }
 
 const limiter = new RateLimit();
@@ -36,35 +39,41 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 export default {
 	async fetch(req: Request, env: Env): Promise<Response> {
 		const url = new URL(req.url);
-		const kv = env.LINKS as unknown as KVLike;
+		const kv = env.LINKS as unknown as KVLike | undefined;
+		const db = env.DB as unknown as D1Like;
+		const ip = req.headers.get('cf-connecting-ip') ?? 'anon';
+		const bot = BOT_UA.test(req.headers.get('user-agent') ?? '');
+		const open = async (id: string) => (await openLink(db, id, { bot })) ?? (await legacyToken(kv, id));
 
-		if (url.pathname === '/api/share') {
-			if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
+		const share = url.pathname.match(/^\/api\/share(?:\/([0-9A-Za-z]{6,10}))?$/);
+		if (share) {
+			const put = !!share[1];
+			if (req.method !== (put ? 'PUT' : 'POST')) return json({ error: put ? 'PUT only' : 'POST only' }, 405);
 			const len = Number(req.headers.get('content-length') ?? 0);
 			if (len > 70 * 1024) return json({ error: 'too large' }, 413);
-			let token: unknown;
+			let body: { token?: unknown; secret?: unknown; session?: unknown };
 			try {
-				token = ((await req.json()) as { token?: unknown }).token;
+				body = (await req.json()) as typeof body;
 			} catch {
 				return json({ error: 'bad json' }, 400);
 			}
-			const r = await shareToken(kv, token, { ip: req.headers.get('cf-connecting-ip') ?? 'anon', limiter });
+			const r = put ? await updateLink(db, share[1], body, { ip, limiter }) : await createLink(db, body, { ip, limiter });
 			return json(r.body, r.status);
 		}
 
 		const api = url.pathname.match(/^\/api\/g\/([0-9A-Za-z]{6,10})$/);
 		if (api) {
-			const token = await lookupToken(kv, api[1]);
+			const token = await open(api[1]);
 			return token ? json({ token }) : json({ error: 'expired' }, 404);
 		}
 
 		const id = shortIdFromPath(url.pathname);
 		if (id) {
-			const token = await lookupToken(kv, id);
+			const token = await open(id);
 			const page = await env.ASSETS.fetch(new Request(new URL('/', url), { headers: req.headers }));
 			const to = token ? recipient(token) : '';
 			const title = token ? (to ? `A letter in flowers for ${to}` : 'A letter in flowers, for you') : 'This bloom.txt link has expired';
-			const desc = token ? 'Someone sent you a little ASCII bouquet and a letter. Open it slowly.' : 'Short links last a year. Ask the sender for the long link.';
+			const desc = token ? 'Someone sent you a little ASCII bouquet and a letter. Open it slowly.' : 'Short links last a year after first opened. Ask the sender for the long link.';
 			const out = new HTMLRewriter()
 				.on('head', {
 					element(el) {
@@ -96,5 +105,9 @@ export default {
 		}
 
 		return env.ASSETS.fetch(req);
+	},
+
+	async scheduled(_ev: unknown, env: Env): Promise<void> {
+		await sweep(env.DB as unknown as D1Like);
 	},
 };

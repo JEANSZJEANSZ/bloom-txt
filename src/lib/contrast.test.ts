@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BACKDROPS } from './backdrop';
-import { contrastRatio, inkFor, MIN_CONTRAST_DARK, MIN_CONTRAST_LIGHT } from './contrast';
+import { contrastRatio, deltaE, hueDiff, inkFor, MIN_CONTRAST_DARK, MIN_CONTRAST_LIGHT, MIN_RIM_CONTRAST, oklab } from './contrast';
+import { paperPlan } from './draw';
+import { renderBouquet } from './render';
 import { PETAL, STEM } from './palette';
 
 function hue(rgb: number): number {
@@ -35,14 +37,18 @@ describe('backdrop contrast', () => {
 	});
 
 	for (const b of BACKDROPS) {
-		it(`every glyph colour clears the minimum contrast on ${b.name} (#${b.hex})`, () => {
+		it(`outlines / text clear their contrast on ${b.name} (#${b.hex})`, () => {
 			const bg = parseInt(b.hex, 16);
 			const ink = inkFor(b.hex);
 			if (ink.mode === 'none') return;
-			const min = ink.mode === 'darken' ? MIN_CONTRAST_LIGHT : MIN_CONTRAST_DARK;
 			let worst = Infinity;
-			for (const s of samples) worst = Math.min(worst, contrastRatio(ink.rgb(s), bg));
-			expect(worst).toBeGreaterThanOrEqual(min);
+			let worstText = Infinity;
+			for (const s of samples) {
+				worst = Math.min(worst, contrastRatio(ink.mode === 'paper' ? ink.rim(s) : ink.rgb(s), bg));
+				worstText = Math.min(worstText, contrastRatio(ink.text(s), bg));
+			}
+			expect(worst).toBeGreaterThanOrEqual(ink.mode === 'paper' ? MIN_RIM_CONTRAST : MIN_CONTRAST_DARK);
+			expect(worstText).toBeGreaterThanOrEqual(ink.mode === 'paper' ? MIN_CONTRAST_LIGHT : MIN_CONTRAST_DARK);
 		});
 	}
 
@@ -74,8 +80,8 @@ describe('backdrop contrast', () => {
 			const v = hslToInt(h, 0.6, l);
 			const ink = inkFor(v);
 			if (ink.mode === 'none') continue;
-			const min = ink.mode === 'darken' ? MIN_CONTRAST_LIGHT : MIN_CONTRAST_DARK;
-			for (const s of samples.slice(0, 120)) expect(contrastRatio(ink.rgb(s), v)).toBeGreaterThanOrEqual(min - 0.01);
+			const min = ink.mode === 'paper' ? MIN_RIM_CONTRAST : MIN_CONTRAST_DARK;
+			for (const s of samples.slice(0, 120)) expect(contrastRatio(ink.mode === 'paper' ? ink.rim(s) : ink.rgb(s), v)).toBeGreaterThanOrEqual(min - 0.01);
 		}
 	});
 });
@@ -89,32 +95,110 @@ function hslToInt(h: number, s: number, l: number): number {
 	return (f(0) << 16) | (f(8) << 8) | f(4);
 }
 
-describe('light backdrops stay vivid, not grey', () => {
-	const hsl = (rgb: number) => {
-		const r = ((rgb >> 16) & 255) / 255;
-		const g = ((rgb >> 8) & 255) / 255;
-		const b = (rgb & 255) / 255;
-		const mx = Math.max(r, g, b);
-		const mn = Math.min(r, g, b);
-		const l = (mx + mn) / 2;
-		const s = mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1));
-		return { s, l };
+/** Linear-light mix of two colours (a cell's tint block with its glyph ink on top). */
+function mix(a: number, b: number, t: number): number {
+	const L = (v: number) => {
+		const c = v / 255;
+		return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 	};
-	for (const hex of ['cfe5ff', 'f1e9dc', 'ffd9e2', 'd5e4cc', 'b8f5d8', 'd7ff3d', 'ffa64d', 'ff8fc7']) {
-		it(`petal inks keep strong saturation on #${hex} and reach 4.5:1`, () => {
+	const S = (l: number) => Math.round((l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055) * 255);
+	const ch = (s: number) => S(L((a >> s) & 255) * (1 - t) + L((b >> s) & 255) * t);
+	return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+/** Glyph strokes cover roughly this share of a cell. */
+const GLYPH_COVER = 0.3;
+const LIGHT = ['f1e9dc', 'ffd9e2', 'cfe5ff', 'd5e4cc', 'd7ff3d', 'ffffff', 'fff6d6', 'e8f0ff'];
+
+describe('paper mode: light backdrops keep vivid, recognisable colour', () => {
+	for (const hex of LIGHT) {
+		it(`chosen colours stay themselves on #${hex} (OKLab ΔE, hue, lightness, chroma)`, () => {
 			const ink = inkFor(hex);
-			expect(ink.mode).toBe('darken');
+			expect(ink.mode).toBe('paper');
 			const bg = parseInt(hex, 16);
 			for (const p of Object.values(PETAL)) {
 				for (const c of [p.bright, p.mid]) {
 					const src = parseInt(c.slice(1), 16);
-					const chroma = Math.max((src >> 16) & 255, (src >> 8) & 255, src & 255) - Math.min((src >> 16) & 255, (src >> 8) & 255, src & 255);
-					if (chroma < 60) continue; // whites / greys stay neutral
-					const out = ink.rgb(src);
-					expect(contrastRatio(out, bg)).toBeGreaterThanOrEqual(4.5);
-					expect(hsl(out).s).toBeGreaterThan(0.45);
+					const cell = mix(ink.tint(src), ink.rgb(src), GLYPH_COVER);
+					expect(deltaE(cell, src)).toBeLessThan(0.12);
+					expect(hueDiff(ink.rgb(src), src)).toBeLessThan(6);
+					const [L, a, b] = oklab(ink.rgb(src));
+					const [, a0, b0] = oklab(src);
+					const C0 = Math.hypot(a0, b0);
+					if (C0 > 0.05) {
+						// Mid lightness: never darkened toward black.
+						expect(L).toBeGreaterThan(0.5);
+						expect(L).toBeLessThan(0.9);
+						// Chroma kept or boosted, not greyed.
+						expect(Math.hypot(a, b)).toBeGreaterThan(C0 * 0.85);
+					}
+					// The outline (same hue) separates it from the paper.
+					expect(contrastRatio(ink.rim(src), bg)).toBeGreaterThanOrEqual(MIN_RIM_CONTRAST);
+					if (C0 > 0.05) expect(hueDiff(ink.rim(src), src)).toBeLessThan(8);
 				}
 			}
 		});
 	}
+
+	it('whites and creams stay white but get a visible tinted outline', () => {
+		for (const hex of LIGHT) {
+			const ink = inkFor(hex);
+			for (const w of [0xffffff, 0xf6f3ec, 0xfff4d6]) {
+				expect(oklab(ink.rgb(w))[0]).toBeGreaterThan(0.9);
+				const rim = ink.rim(w);
+				expect(contrastRatio(rim, parseInt(hex, 16))).toBeGreaterThanOrEqual(MIN_RIM_CONTRAST);
+				const [, a, b] = oklab(rim);
+				expect(Math.hypot(a, b)).toBeGreaterThan(0.02); // tinted, not plain grey
+			}
+		}
+	});
+
+	it('shading moves within the hue (deeper / paler ink), not to black', () => {
+		const ink = inkFor('f1e9dc');
+		for (const p of Object.values(PETAL)) {
+			const dim = parseInt(p.dim.slice(1), 16);
+			const [L, a, b] = oklab(ink.rgb(dim));
+			if (Math.hypot(...oklab(dim).slice(1) as [number, number]) < 0.05) continue;
+			expect(L).toBeGreaterThan(0.45);
+			expect(Math.hypot(a, b)).toBeGreaterThan(0.08);
+			expect(oklab(ink.rgb(dim))[0]).toBeLessThanOrEqual(oklab(ink.rgb(parseInt(p.bright.slice(1), 16)))[0] + 1e-6);
+		}
+	});
+
+	it('a rendered bouquet: every silhouette edge ≥ 3:1, each flower reads as its chosen colour', () => {
+		for (const hex of ['f1e9dc', 'ffffff', 'cfe5ff']) {
+			const bg = parseInt(hex, 16);
+			const ink = inkFor(hex);
+			for (const color of ['red', 'blue', 'yellow', 'purple', 'pink'] as const) {
+				const flowers = [{ id: 'poppy', color }, { id: 'rose', color }, { id: 'daisy', color }] as never;
+				const grid = renderBouquet({ flowers, cols: 120, rows: 60, complete: true, yaw: 0.3 }).grid;
+				const plan = paperPlan(grid, ink);
+				let rims = 0;
+				const cells: number[] = [];
+				for (let y = 0; y < grid.length; y++)
+					for (let x = 0; x < grid[0].length; x++) {
+						const cell = grid[y][x];
+						const i = y * plan.cols + x;
+						if (!cell || cell.kind !== 'flower') continue;
+						if (plan.rim[i]) {
+							rims++;
+							expect(contrastRatio(plan.glyph[i], bg)).toBeGreaterThanOrEqual(MIN_RIM_CONTRAST);
+						} else cells.push(mix(plan.block[i], plan.glyph[i], GLYPH_COVER));
+					}
+				expect(rims).toBeGreaterThan(20);
+				expect(cells.length).toBeGreaterThan(50);
+				// Average OKLab of the interior vs the chosen colour.
+				const acc = [0, 0, 0];
+				for (const c of cells) {
+					const o = oklab(c);
+					acc[0] += o[0];
+					acc[1] += o[1];
+					acc[2] += o[2];
+				}
+				const avg = acc.map((v) => v / cells.length);
+				const want = oklab(parseInt(PETAL[color].mid.slice(1), 16));
+				const dE = Math.hypot(avg[0] - want[0], avg[1] - want[1], avg[2] - want[2]);
+				expect(dE, `${color} on #${hex}`).toBeLessThan(0.15);
+			}
+		}
+	});
 });

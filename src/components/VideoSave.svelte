@@ -76,7 +76,6 @@
 <div class="vid">
 	<div class="head">
 		<span class="k">◉ save as video</span>
-		<span class="k dim">9:16 · the reveal, as they saw it · silent</span>
 	</div>
 	{#if busy}
 		<p class="prog" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} aria-label="Recording the video">
@@ -99,13 +98,13 @@
 	.vid {
 		margin: 1.2rem auto 0;
 		max-width: 30rem;
-		border: 2px solid #f1e9dc;
-		box-shadow: 4px 4px 0 #ff5b2e;
+		border: 2px solid var(--pg-fg, #f1e9dc);
+		box-shadow: 4px 4px 0 var(--pg-accent, #ff5b2e);
 		padding: 0.7rem;
 		display: grid;
 		gap: 0.55rem;
 		text-align: left;
-		background: rgba(20, 17, 15, 0.6);
+		background: var(--pg-glass, rgba(20, 17, 15, 0.6));
 	}
 	.head {
 		display: flex;
@@ -124,7 +123,7 @@
 		margin: 0;
 	}
 	.prog span {
-		color: #d7ff3d;
+		color: var(--pg-hl, #d7ff3d);
 		letter-spacing: 0;
 	}
 	.note {
@@ -135,9 +134,6 @@
 	.err {
 		color: #ffb199;
 		opacity: 1;
-	}
-	.dim {
-		opacity: 0.6;
 	}
 	.row {
 		display: flex;
@@ -154,21 +150,21 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		border: 2px solid #14110f;
-		background: #ff5b2e;
-		color: #14110f;
+		border: 2px solid var(--pg-chip-ink, #14110f);
+		background: var(--pg-accent, #ff5b2e);
+		color: var(--pg-chip-ink, #14110f);
 		text-decoration: none;
 		cursor: pointer;
-		box-shadow: 3px 3px 0 #d7ff3d;
+		box-shadow: 3px 3px 0 var(--pg-hl, #d7ff3d);
 	}
 	.b.ghost {
 		background: transparent;
-		color: #f1e9dc;
-		border-color: #f1e9dc;
+		color: var(--pg-fg, #f1e9dc);
+		border-color: var(--pg-fg, #f1e9dc);
 		box-shadow: none;
 	}
 	.b:focus-visible {
-		outline: 2px solid #d7ff3d;
+		outline: 2px solid var(--pg-hl, #d7ff3d);
 		outline-offset: 2px;
 	}
 </style>

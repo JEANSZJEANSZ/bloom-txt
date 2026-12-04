@@ -17,10 +17,13 @@
 	import GiftStage, { type GiftStageHandle } from './GiftStage.svelte';
 	import FloatLetter, { type FloatLetterHandle } from './FloatLetter.svelte';
 	import GiftPlayer from './GiftPlayer.svelte';
+	import { pageTheme, themeVars } from '../lib/pageTheme';
 
 	let { token }: { token: string } = $props();
 
 	const gift = $derived(decodeGift(token));
+	/** Page theme from the backdrop; applied once the seal breaks (classic look before, and for old links). */
+	const theme = $derived(pageTheme(gift?.bg));
 	const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	const autoOpen = typeof window !== 'undefined' && new URLSearchParams(location.search).has('open');
 
@@ -29,6 +32,15 @@
 
 	type Phase = 'gate' | 'opening' | 'bloom' | 'letter' | 'keep';
 	let phase = $state<Phase>(autoOpen ? 'opening' : 'gate');
+	const themed = $derived(!!theme && phase !== 'gate');
+	// Overscroll / safe areas take the backdrop too.
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		const b = document.body.style;
+		if (themed && theme) b.setProperty('--night', theme.bg);
+		else b.removeProperty('--night');
+		return () => b.removeProperty('--night');
+	});
 	let gateGone = $state(autoOpen);
 	/** The gate stays mounted while it fades out over the burst. */
 	let gateMounted = $state(!autoOpen);
@@ -308,7 +320,7 @@
 		keepShown = true;
 		field?.setIntensity(0.6);
 		if (!fast && !reduced) {
-			fx?.rain(petalColors(), innerWidth < 700 ? 40 : 80, 4.5);
+			fx?.rain(petalColors(), innerWidth < 700 ? 40 : 80, 4.5, true);
 			ping('chime', 1.5);
 		}
 	}
@@ -467,7 +479,11 @@
 
 	onMount(() => {
 		if (!gift || !fieldCanvas || !fxCanvas) return;
-		field = createField(fieldCanvas, { reduced, level });
+		field = createField(fieldCanvas, {
+			reduced,
+			level,
+			colors: () => (themed && theme ? { ink: theme.fgFaint, hot: theme.accent, hot2: theme.hl } : null),
+		});
 		fx = createFx(fxCanvas, { reduced, level });
 		// keep floating letters out from under the fixed top bar
 		fx.setClipTop(() => (barShown && gateGone ? 46 : 0));
@@ -508,7 +524,8 @@
 <svelte:window onkeydown={onkey} onpointermove={onPointerMove} onpointerdown={onPointerDown} />
 <svelte:document onpointerleave={onPointerLeave} />
 
-<div class="page" data-phase={phase}>
+<div class="page" class:themed data-phase={phase} style={themed && theme ? themeVars(theme) : undefined}>
+	<div class="tint" class:on={themed} aria-hidden="true"></div>
 	<canvas class="field" bind:this={fieldCanvas} aria-hidden="true"></canvas>
 
 	{#if !gift}
@@ -557,6 +574,7 @@
 						label={toName ? `bouquet.txt — for ${toName}` : 'bouquet.txt'}
 						startGrowth={G0}
 						live={gateGone}
+						flat={themed}
 						onadvance={skip}
 					/>
 				</section>
@@ -629,6 +647,29 @@
 		background-attachment: fixed;
 		overflow-x: clip;
 		isolation: isolate;
+	}
+	/* Backdrop-driven page: fades in under the field as the seal breaks. */
+	.tint {
+		position: fixed;
+		inset: 0;
+		z-index: 0;
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 1.4s ease;
+		background:
+			radial-gradient(circle at 1px 1px, var(--pg-dot, rgba(241, 233, 220, 0.07)) 1px, transparent 1.5px) 0 0 / 22px 22px,
+			radial-gradient(120% 80% at 50% 0%, var(--pg-bg-hi, #1d1815) 0%, var(--pg-bg, #0e0c0b) 60%);
+	}
+	.tint.on {
+		opacity: 1;
+	}
+	.page.themed {
+		color: var(--pg-fg);
+	}
+	.keep .cta {
+		background: var(--pg-accent, #ff5b2e);
+		color: var(--pg-accent-ink, #14110f);
+		border-color: var(--pg-accent-ink, #14110f);
 	}
 	.field,
 	.fx {
@@ -806,7 +847,7 @@
 			opacity 1.4s ease 0.4s,
 			transform 1.4s ease 0.4s;
 		pointer-events: none;
-		background: linear-gradient(180deg, rgba(14, 12, 11, 0.85), rgba(14, 12, 11, 0));
+		background: linear-gradient(180deg, var(--pg-bar, rgba(14, 12, 11, 0.85)), transparent);
 	}
 	.top.on {
 		opacity: 1;
@@ -817,11 +858,11 @@
 		font-family: var(--mono);
 		font-size: 0.72rem;
 		letter-spacing: 0.16em;
-		color: #f1e9dc;
+		color: var(--pg-fg, #f1e9dc);
 		text-decoration: none;
 	}
 	.mark span {
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 	}
 	.chapters {
 		display: flex;
@@ -833,7 +874,7 @@
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 		background: transparent;
-		color: rgba(241, 233, 220, 0.55);
+		color: var(--pg-fg-soft, rgba(241, 233, 220, 0.55));
 		border: 1.5px solid transparent;
 		padding: 0.25rem 0.5rem;
 		cursor: pointer;
@@ -842,24 +883,24 @@
 		align-items: baseline;
 	}
 	.chapters button small {
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 		font-size: 0.6rem;
 	}
 	.chapters button.on {
-		color: #14110f;
-		background: #f1e9dc;
-		border-color: #14110f;
-		box-shadow: 3px 3px 0 #ff5b2e;
+		color: var(--pg-chip-ink, #14110f);
+		background: var(--pg-chip, #f1e9dc);
+		border-color: var(--pg-chip-ink, #14110f);
+		box-shadow: 3px 3px 0 var(--pg-accent, #ff5b2e);
 	}
 	.chapters button.on small {
-		color: #ff5b2e;
+		color: var(--pg-accent, #ff5b2e);
 	}
 	.chapters button:disabled {
 		cursor: default;
 		opacity: 0.35;
 	}
 	.chapters button:focus-visible {
-		outline: 2px solid #d7ff3d;
+		outline: 2px solid var(--pg-hl, #d7ff3d);
 	}
 
 	/* ------------------------------------------------------------- show */
@@ -877,8 +918,8 @@
 	.title {
 		font-size: clamp(2.3rem, 6.5vw, 4.8rem);
 		margin: 0.4rem 0 1.6rem;
-		color: #f1e9dc;
-		text-shadow: 4px 4px 0 rgba(255, 91, 46, 0.55);
+		color: var(--pg-fg, #f1e9dc);
+		text-shadow: 4px 4px 0 var(--pg-title-shadow, rgba(255, 91, 46, 0.55));
 	}
 	.grid {
 		display: grid;
@@ -945,12 +986,12 @@
 		font-size: 0.7rem;
 		letter-spacing: 0.18em;
 		text-transform: uppercase;
-		color: rgba(241, 233, 220, 0.6);
+		color: var(--pg-fg-soft, rgba(241, 233, 220, 0.6));
 		margin: 0 0 0.9rem;
 	}
 	.kick span {
-		color: #14110f;
-		background: #d7ff3d;
+		color: var(--pg-bg, #14110f);
+		background: var(--pg-hl, #d7ff3d);
 		padding: 0.1rem 0.35rem;
 		margin-right: 0.4rem;
 	}
@@ -965,10 +1006,10 @@
 		font-size: 0.8rem;
 		text-transform: uppercase;
 		letter-spacing: 0.08em;
-		background: #f1e9dc;
-		color: #14110f;
-		border: 3px solid #14110f;
-		box-shadow: 4px 4px 0 #ff5b2e;
+		background: var(--pg-chip, #f1e9dc);
+		color: var(--pg-chip-ink, #14110f);
+		border: 3px solid var(--pg-chip-ink, #14110f);
+		box-shadow: 4px 4px 0 var(--pg-accent, #ff5b2e);
 		padding: 0.7rem 1rem;
 		cursor: pointer;
 		transition:
@@ -977,25 +1018,25 @@
 	}
 	.actions button:hover:not(:disabled) {
 		transform: translate(-2px, -2px);
-		box-shadow: 6px 6px 0 #ff5b2e;
+		box-shadow: 6px 6px 0 var(--pg-accent, #ff5b2e);
 	}
 	.actions button:active:not(:disabled) {
 		transform: translate(2px, 2px);
-		box-shadow: 1px 1px 0 #ff5b2e;
+		box-shadow: 1px 1px 0 var(--pg-accent, #ff5b2e);
 	}
 	.actions button:disabled {
 		opacity: 0.5;
 		cursor: progress;
 	}
 	.actions button:focus-visible {
-		outline: 3px solid #d7ff3d;
+		outline: 3px solid var(--pg-hl, #d7ff3d);
 		outline-offset: 2px;
 	}
 	.status {
 		margin: 0.9rem 0 0;
 		font-family: var(--mono);
 		font-size: 0.78rem;
-		color: #d7ff3d;
+		color: var(--pg-hl, #d7ff3d);
 	}
 	.fine {
 		margin: 1.6rem 0 0;
@@ -1003,7 +1044,7 @@
 		font-size: 0.64rem;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
-		color: rgba(241, 233, 220, 0.4);
+		color: var(--pg-fg-faint, rgba(241, 233, 220, 0.4));
 	}
 	.skip {
 		position: fixed;
@@ -1016,15 +1057,15 @@
 		font-size: 0.7rem;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
-		background: rgba(20, 17, 15, 0.8);
-		color: rgba(241, 233, 220, 0.75);
-		border: 1.5px solid rgba(241, 233, 220, 0.3);
+		background: var(--pg-glass, rgba(20, 17, 15, 0.8));
+		color: var(--pg-fg-soft, rgba(241, 233, 220, 0.75));
+		border: 1.5px solid var(--pg-glass-line, rgba(241, 233, 220, 0.3));
 		padding: 0.35rem 0.7rem;
 		cursor: pointer;
 	}
 	.skip:hover {
-		color: #d7ff3d;
-		border-color: #d7ff3d;
+		color: var(--pg-hl, #d7ff3d);
+		border-color: var(--pg-hl, #d7ff3d);
 	}
 
 	/* ----------------------------------------------------------- wilted */
