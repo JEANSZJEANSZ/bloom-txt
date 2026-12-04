@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { DEFAULT_CRITTERS, DEFAULT_FLOWERS, EMPTY_LETTER } from '../lib/defaults';
 	import { FLOWER_BY_ID } from '../lib/flowers';
@@ -23,7 +24,8 @@
 		tintCustom,
 		type CustomFlower,
 	} from '../lib/customFlower';
-	import { cleanDecoText, cleanDress, DECO_META, MAX_DECOS, type Deco, type DecoId, type DrawnBow, type Dress } from '../lib/dressUi';
+	import { cleanDecoText, cleanDress, DECO_META, MAX_DECOS, MAX_DRAWN_DECOS, settleDress, type Deco, type DecoId, type DrawnBow, type Dress } from '../lib/dressUi';
+	import { DECO_MOVE_LIMIT } from '../lib/move3';
 	import { createHistory } from '../lib/history';
 	import { isMuted, onMuteChange, setMuted, sfx } from '../lib/sfx';
 	import {
@@ -38,6 +40,7 @@
 		type RenderStyle,
 	} from '../lib/types';
 	import { normalizeCritters } from '../lib/critters';
+	import type { CustomCritter } from '../lib/customCritter';
 	import CritterPicker from './CritterPicker.svelte';
 	import LetterEditor from './LetterEditor.svelte';
 	import RibbonPicker from './RibbonPicker.svelte';
@@ -49,6 +52,8 @@
 	import BgPicker from './BgPicker.svelte';
 	import Sketchbook from './Sketchbook.svelte';
 	import BowSketch from './BowSketch.svelte';
+	import DecoSketch from './DecoSketch.svelte';
+	import FriendSketch from './FriendSketch.svelte';
 	import DressPanel from './DressPanel.svelte';
 	import FlowerPreview from './FlowerPreview.svelte';
 	import PctInput from './PctInput.svelte';
@@ -136,7 +141,10 @@
 	let dress: Dress = $state(draft.dress);
 	let selDeco = $state(-1);
 	let bowDrawing = $state(false);
+	/* Draw-your-own decoration: `edit` is the deco index being redrawn, -1 for a new one. */
+	let decoDrawing = $state<{ edit: number } | null>(null);
 	let paperDrawing = $state(false);
+	let friendDrawing = $state<null | { edit?: number }>(null);
 	let hudH = $state(0);
 
 	let selected = $state(-1);
@@ -514,7 +522,8 @@
 	/* --------------------------------------------------------- decorations */
 
 	function setDecos(next: Deco[]) {
-		dress = { ...dress, deco: next };
+		// Drawings no decoration points at any more are dropped from the pool.
+		dress = settleDress({ ...dress, deco: next });
 	}
 	function selectDeco(i: number) {
 		selected = -1;
@@ -526,6 +535,15 @@
 		if (decos.length >= MAX_DECOS) {
 			sfx('thud');
 			flash(`Up to ${MAX_DECOS} decorations.`);
+			return;
+		}
+		if (id === 'mine') {
+			if ((dress.art?.length ?? 0) >= MAX_DRAWN_DECOS) {
+				sfx('thud');
+				flash(`Up to ${MAX_DRAWN_DECOS} drawings. Duplicate one, or redraw it.`);
+				return;
+			}
+			decoDrawing = { edit: -1 };
 			return;
 		}
 		setDecos([...decos, id === 'tag' ? { id, text: letter.to ? cleanDecoText(`for ${letter.to}`) : 'for you' } : { id }]);
@@ -545,14 +563,14 @@
 	function dupDeco(i: number) {
 		const d = decos[i];
 		if (!d || decos.length >= MAX_DECOS) return;
-		setDecos([...decos, { ...d, x: clampN((d.x ?? 0) + 0.1, -0.8, 0.8), y: clampN((d.y ?? 0) - 0.04, -0.8, 0.8) }]);
+		setDecos([...decos, { ...d, x: clampN((d.x ?? 0) + 0.1, -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT), y: clampN((d.y ?? 0) - 0.04, -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT) }]);
 		selDeco = decos.length - 1;
 		sfx('pop', 1.2);
 	}
 	function nudgeDeco(i: number, dx: number, dy: number, ds = 1) {
 		const d = decos[i];
 		if (!d) return;
-		setDeco(i, { ...d, x: clampN((d.x ?? 0) + dx, -0.8, 0.8), y: clampN((d.y ?? 0) + dy, -0.8, 0.8), s: clampN((d.s ?? 1) * ds, 0.5, 2) });
+		setDeco(i, { ...d, x: clampN((d.x ?? 0) + dx, -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT), y: clampN((d.y ?? 0) + dy, -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT), s: clampN((d.s ?? 1) * ds, 0.5, 2) });
 		sfx('tick');
 	}
 	function ondecomove(i: number, d: Deco, phase: MovePhase) {
@@ -563,6 +581,24 @@
 		paperDrawing = false;
 		dress = { ...dress, wrap: 'drawn', tile: t, wrapC: undefined };
 		flash('Wrapped in your paper.');
+	}
+	function onDecoArt(art: DrawnBow) {
+		const at = decoDrawing?.edit ?? -1;
+		decoDrawing = null;
+		const pool = dress.art ?? [];
+		const cur = at >= 0 ? decos[at] : undefined;
+		if (cur && cur.id === 'mine' && cur.art !== undefined && pool[cur.art]) {
+			// Redraw: every copy that shares this drawing follows it.
+			dress = { ...dress, art: pool.map((p, j) => (j === cur.art ? art : p)) };
+			flash('Drawing updated.');
+			return;
+		}
+		if (decos.length >= MAX_DECOS || pool.length >= MAX_DRAWN_DECOS) return;
+		dress = { ...dress, art: [...pool, art], deco: [...decos, { id: 'mine', art: pool.length }] };
+		selected = -1;
+		selDeco = decos.length - 1;
+		sfx('pop', 1.3);
+		flash('Your drawing is on — drag it on the stage.');
 	}
 	function onBow(b: DrawnBow) {
 		bowDrawing = false;
@@ -613,6 +649,17 @@
 	}
 	function removeCritter(index: number) {
 		critters = critters.filter((_, i) => i !== index);
+	}
+	/** Hand-drawn friend: add a new one, or replace the one being edited. */
+	function onFriend(c: CustomCritter) {
+		const at = friendDrawing?.edit;
+		if (at !== undefined) {
+			critters = critters.map((p, i) => (i === at ? { id: 'custom', custom: c } : p));
+		} else if (critters.length < LIMITS.critters) {
+			critters = [...critters, { id: 'custom', custom: c }];
+		}
+		friendDrawing = null;
+		sfx('pop', 1.4);
 	}
 
 	/* ------------------------------------------------------------- sketches */
@@ -854,7 +901,7 @@
 	}
 
 	function onkey(e: KeyboardEvent) {
-		if (drawing || bowDrawing || paperDrawing || typing(e.target)) return;
+		if (drawing || bowDrawing || paperDrawing || friendDrawing || typing(e.target)) return;
 		if (cheats) {
 			if (e.key === 'Escape' || e.key === '?') {
 				e.preventDefault();
@@ -1046,7 +1093,7 @@
 	] as const;
 
 	const KEYS: [string, string][] = [
-		['click', 'select a flower or decoration (drag spins the view)'],
+		['click', 'select a flower or decoration (drag turns and tilts the view)'],
 		['g', 'move tool: X/Y/Z arrows, planes, centre = free'],
 		['r', 'rotate tool (nothing selected: pause / resume spin)'],
 		['x  y  z', 'lock the move / rotation to one axis'],
@@ -1054,6 +1101,8 @@
 		['esc / empty click', 'leave the tool, then deselect'],
 		['l', 'layers: every flower, even buried ones'],
 		['wheel / pinch', 'resize the selected flower'],
+		['ctrl / ⌘ + wheel', 'zoom the stage (pinch works too)'],
+		['shift + drag  /  middle drag', 'pan while zoomed'],
 		['← → ↑ ↓', 'nudge (shift = bigger)'],
 		['[  ]', 'twist the head'],
 		['+  −', 'bigger / smaller'],
@@ -1118,7 +1167,13 @@
 			</div>
 			<div class="block reuse">
 				<h3><span>F</span> Little friends</h3>
-				<CritterPicker {critters} onadd={addCritter} onremove={removeCritter} />
+				<CritterPicker
+					{critters}
+					onadd={addCritter}
+					onremove={removeCritter}
+					ondraw={() => (friendDrawing = {})}
+					onedit={(i) => (friendDrawing = { edit: i })}
+				/>
 			</div>
 			<div class="row">
 				<button type="button" class="ink" onclick={surprise}>Surprise me</button>
@@ -1201,25 +1256,25 @@
 						aria-label="Select {flowerName(f)} {i + 1}"
 						aria-pressed={i === selected}
 						onclick={() => select(i === selected ? -1 : i)}
-					>{f.custom ? '✎' : '✿'}</button>
+					><Icon name={f.custom ? 'pencil' : 'flower'} size={14} /></button>
 				{/each}
 			</div>
 			<div class="tools">
-				<button type="button" onclick={undo} disabled={!canUndo} title="Undo (⌘Z)" aria-label="Undo">↶</button>
-				<button type="button" onclick={redo} disabled={!canRedo} title="Redo (⇧⌘Z)" aria-label="Redo">↷</button>
-				<button type="button" onclick={replay} title="Replay the bloom (space)" aria-label="Replay the bloom">❀</button>
-				<button type="button" onclick={() => (rotating = stage?.toggleRotate() ?? rotating)} aria-pressed={rotating} title="Spin (R)" aria-label="Toggle spin">{rotating ? '⏸' : '⟳'}</button>
-				<button type="button" onclick={() => setMuted(!muted)} aria-pressed={!muted} title="Sound (M)" aria-label={muted ? 'Sound off' : 'Sound on'}>{muted ? '🔇' : '♪'}</button>
-				<button type="button" onclick={() => (layersOpen = !layersOpen)} aria-expanded={layersOpen} title="Layers: every flower and decoration (L)" aria-label="Layers">☰</button>
+				<button type="button" onclick={undo} disabled={!canUndo} title="Undo (⌘Z)" aria-label="Undo"><Icon name="undo" /></button>
+				<button type="button" onclick={redo} disabled={!canRedo} title="Redo (⇧⌘Z)" aria-label="Redo"><Icon name="redo" /></button>
+				<button type="button" onclick={replay} title="Replay the bloom (space)" aria-label="Replay the bloom"><Icon name="flower" /></button>
+				<button type="button" onclick={() => (rotating = stage?.toggleRotate() ?? rotating)} aria-pressed={rotating} title="Spin (R)" aria-label="Toggle spin"><Icon name={rotating ? 'pause' : 'rotate-cw'} /></button>
+				<button type="button" onclick={() => setMuted(!muted)} aria-pressed={!muted} title="Sound (M)" aria-label={muted ? 'Sound off' : 'Sound on'}><Icon name={muted ? 'sound-off' : 'note'} /></button>
+				<button type="button" onclick={() => (layersOpen = !layersOpen)} aria-expanded={layersOpen} title="Layers: every flower and decoration (L)" aria-label="Layers"><Icon name="layers" /></button>
 				<button type="button" onclick={() => (cheats = true)} title="Shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
-				<button type="button" class="draw-btn" onclick={() => (drawing = {})} title="Draw a flower (P)">✎ Draw a flower</button>
+				<button type="button" class="draw-btn" onclick={() => (drawing = {})} title="Draw a flower (P)"><Icon name="pencil" /> Draw a flower</button>
 			</div>
 		</header>
 
 		{#snippet toolBtns()}
 			<span class="sep" aria-hidden="true"></span>
-			<button type="button" class="tool" class:on={tool === 'move'} aria-pressed={tool === 'move'} onclick={() => setTool('move')} title="Move in 3D (G) · X/Y/Z lock an axis · shift snaps">✥ Move</button>
-			<button type="button" class="tool" class:on={tool === 'rotate'} aria-pressed={tool === 'rotate'} onclick={() => setTool('rotate')} title="Rotate (R)">⟳ Rotate</button>
+			<button type="button" class="tool" class:on={tool === 'move'} aria-pressed={tool === 'move'} onclick={() => setTool('move')} title="Move in 3D (G) · X/Y/Z lock an axis · shift snaps"><Icon name="move" size={13} /> Move</button>
+			<button type="button" class="tool" class:on={tool === 'rotate'} aria-pressed={tool === 'rotate'} onclick={() => setTool('rotate')} title="Rotate (R)"><Icon name="rotate-cw" size={13} /> Rotate</button>
 			{#if tool !== 'select' && axisLock}
 				<button type="button" class="tool lock" onclick={() => (axisLock = null)} title="Axis lock (X/Y/Z) — click to clear">{axisLock.toUpperCase()}</button>
 			{/if}
@@ -1227,7 +1282,10 @@
 		<div class="inspector" bind:this={inspectorEl} aria-live="polite">
 			{#if selD && !sel}
 				<div class="card">
-					<p class="iname"><em>{DECO_META[selD.id].name}</em> <span>✦{String(selDeco + 1).padStart(2, '0')}</span></p>
+					<div class="ihead">
+						<p class="iname"><em>{DECO_META[selD.id].name}</em> <span><Icon name={selD.id === 'mine' ? 'pencil' : 'sparkle'} size={11} />{String(selDeco + 1).padStart(2, '0')}</span></p>
+						<button type="button" class="close" onclick={() => selectDeco(-1)} aria-label="Close"><Icon name="close" size={14} /></button>
+					</div>
 					{#if selD.id === 'tag'}
 						<div class="irow">
 							<input
@@ -1241,6 +1299,11 @@
 							/>
 						</div>
 					{/if}
+					{#if selD.id === 'mine'}
+						<div class="irow">
+							<button type="button" onclick={() => (decoDrawing = { edit: selDeco })}><Icon name="pencil" size={13} /> Redraw</button>
+						</div>
+					{:else}
 					<div class="irow dots">
 						{#each DECO_SWATCHES as c (c)}
 							<button
@@ -1258,31 +1321,35 @@
 							onchange={(c) => setDeco(selDeco, { ...selD, c })}
 						/>
 					</div>
+					{/if}
 					<div class="irow">
-						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
+						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1 / 1.1)} aria-label="Smaller"><Icon name="minus" /></button>
 						<PctInput value={selD.s ?? 1} min={0.5} max={2} label="Decoration size" onchange={(v) => nudgeDeco(selDeco, 0, 0, v / (selD.s ?? 1))} />
-						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1.1)} aria-label="Bigger">+</button>
+						<button type="button" onclick={() => nudgeDeco(selDeco, 0, 0, 1.1)} aria-label="Bigger"><Icon name="plus" /></button>
 						{#if style !== 'retro'}
 							{@render toolBtns()}
 						{/if}
 						<button type="button" class="more-btn" onclick={() => (more = !more)} aria-expanded={more} aria-label="More actions">…</button>
-						<button type="button" class="del" onclick={() => removeDeco(selDeco)} aria-label="Remove">✕</button>
+						<button type="button" class="del" onclick={() => removeDeco(selDeco)} aria-label="Delete this decoration" title="Delete"><Icon name="trash" /></button>
 					</div>
 					{#if more}
 						<div class="irow more">
 							<button type="button" onclick={() => dupDeco(selDeco)}>Duplicate <kbd>D</kbd></button>
-							<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}) })}>Reset spot</button>
+							<button type="button" onclick={() => setDeco(selDeco, { id: selD.id, ...(selD.c ? { c: selD.c } : {}), ...(selD.text ? { text: selD.text } : {}), ...(selD.art !== undefined ? { art: selD.art } : {}) })}>Reset spot</button>
 						</div>
 					{/if}
 				</div>
 			{/if}
 			{#if sel}
 				<div class="card">
-					<p class="iname"><em>{flowerName(sel)}</em> <span>#{String(selected + 1).padStart(2, '0')}</span></p>
+					<div class="ihead">
+						<p class="iname"><em>{flowerName(sel)}</em> <span>#{String(selected + 1).padStart(2, '0')}</span></p>
+						<button type="button" class="close" onclick={() => select(-1)} aria-label="Close"><Icon name="close" size={14} /></button>
+					</div>
 					{#if sel.custom}
 						<div class="irow">
-							<button type="button" onclick={() => recolor(selected, -1)} aria-label="Shift hue back">◐</button>
-							<button type="button" onclick={() => recolor(selected, 1)} aria-label="Shift hue forward">◑</button>
+							<button type="button" onclick={() => recolor(selected, -1)} aria-label="Shift hue back"><span class="flip"><Icon name="hue" /></span></button>
+							<button type="button" onclick={() => recolor(selected, 1)} aria-label="Shift hue forward"><Icon name="hue" /></button>
 							<ColorPick value={sel.custom.petal} label="Tint this drawn flower" onchange={(h) => tintDrawn(selected, h)} />
 							<button type="button" onclick={() => (drawing = { edit: selected })}>Redraw</button>
 						</div>
@@ -1306,19 +1373,19 @@
 						</div>
 					{/if}
 					<div class="irow">
-						<button type="button" onclick={() => nudge(selected, 0, 0, 1 / 1.1)} aria-label="Smaller">−</button>
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1 / 1.1)} aria-label="Smaller"><Icon name="minus" /></button>
 						<PctInput value={sel.t?.s ?? 1} min={0.5} max={1.8} label="Flower size" onchange={(v) => nudge(selected, 0, 0, v / (sel.t?.s ?? 1))} />
-						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger">+</button>
+						<button type="button" onclick={() => nudge(selected, 0, 0, 1.1)} aria-label="Bigger"><Icon name="plus" /></button>
 						{@render toolBtns()}
 						<button type="button" class="more-btn" onclick={() => (more = !more)} aria-expanded={more} aria-label="More actions">…</button>
-						<button type="button" class="del" onclick={() => remove(selected)} aria-label="Remove">✕</button>
+						<button type="button" class="del" onclick={() => remove(selected)} aria-label="Delete this flower" title="Delete"><Icon name="trash" /></button>
 					</div>
 					{#if more}
 						<div class="irow more">
 							<button type="button" onclick={() => duplicate(selected)}>Duplicate <kbd>D</kbd></button>
 							<button type="button" onclick={() => commit(() => setT(selected, {}))} title="Back to its spot, unturned">Reset <kbd>0</kbd></button>
-							<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left">⟲ <kbd>[</kbd></button>
-							<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right">⟳ <kbd>]</kbd></button>
+							<button type="button" onclick={() => nudge(selected, 0, 0, 1, -Math.PI / 12)} aria-label="Twist left"><Icon name="rotate-ccw" size={14} /> <kbd>[</kbd></button>
+							<button type="button" onclick={() => nudge(selected, 0, 0, 1, Math.PI / 12)} aria-label="Twist right"><Icon name="rotate-cw" size={14} /> <kbd>]</kbd></button>
 						</div>
 					{/if}
 				</div>
@@ -1327,19 +1394,19 @@
 
 		{#if layersOpen}
 			<div class="layers" role="dialog" aria-label="Layers" style:top="{hudH + 8}px">
-				<p class="lh"><b>Layers</b> <span>pick anything, even buried</span> <button type="button" onclick={() => (layersOpen = false)} aria-label="Close layers">✕</button></p>
+				<p class="lh"><b>Layers</b> <span>pick anything, even buried</span> <button type="button" onclick={() => (layersOpen = false)} aria-label="Close layers"><Icon name="close" size={14} /></button></p>
 				<ol>
 					{#each flowers as f, i (i)}
 						<li>
 							<button type="button" class:on={i === selected} onclick={() => select(i)} style:--c={flowerHex(f)}>
-								<i>{f.custom ? '✎' : '✿'}</i> <span>{flowerName(f)}</span> <small>#{String(i + 1).padStart(2, '0')}</small>
+								<i><Icon name={f.custom ? 'pencil' : 'flower'} size={14} /></i> <span>{flowerName(f)}</span> <small>#{String(i + 1).padStart(2, '0')}</small>
 							</button>
 						</li>
 					{/each}
 					{#each decos as d, i (i)}
 						<li>
 							<button type="button" class:on={i === selDeco && selected < 0} onclick={() => selectDeco(i)} style:--c="#{d.c ?? DECO_META[d.id].color}">
-								<i>✦</i> <span>{DECO_META[d.id].name}</span> <small>✦{String(i + 1).padStart(2, '0')}</small>
+								<i><Icon name={d.id === 'mine' ? 'pencil' : 'sparkle'} size={14} /></i> <span>{DECO_META[d.id].name}</span> <small><Icon name="sparkle" size={9} />{String(i + 1).padStart(2, '0')}</small>
 							</button>
 						</li>
 					{/each}
@@ -1364,7 +1431,7 @@
 		{/if}
 
 		{#if status}
-			<p class="toast" class:act={!!forgetUndo} role="status">{status}{#if forgetUndo} <button type="button" class="undo" onclick={undoForget}>↶ Undo</button>{/if}</p>
+			<p class="toast" class:act={!!forgetUndo} role="status">{status}{#if forgetUndo} <button type="button" class="undo" onclick={undoForget}><Icon name="undo" size={14} /> Undo</button>{/if}</p>
 		{/if}
 		</div>
 
@@ -1441,6 +1508,14 @@
 	</div>
 {/if}
 
+{#if friendDrawing}
+	<FriendSketch
+		initial={friendDrawing.edit !== undefined ? critters[friendDrawing.edit]?.custom : undefined}
+		onsave={onFriend}
+		onclose={() => (friendDrawing = null)}
+	/>
+{/if}
+
 {#if paperDrawing}
 	<WrapSketch initial={dress.tile} {flowers} {ribbon} {dress} bg={bgOf(bg)} onsave={onPaper} onclose={() => (paperDrawing = false)} />
 {/if}
@@ -1454,6 +1529,18 @@
 		bg={bgOf(bg)}
 		onsave={onBow}
 		onclose={() => (bowDrawing = false)}
+	/>
+{/if}
+
+{#if decoDrawing}
+	<DecoSketch
+		initial={decoDrawing.edit >= 0 ? dress.art?.[decos[decoDrawing.edit]?.art ?? -1] : undefined}
+		{flowers}
+		{ribbon}
+		{dress}
+		bg={bgOf(bg)}
+		onsave={onDecoArt}
+		onclose={() => (decoDrawing = null)}
 	/>
 {/if}
 
@@ -1621,6 +1708,10 @@
 		cursor: default;
 	}
 	.tools .draw-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4em;
 		background: var(--s-accent);
 		border-color: var(--s-accent);
 		color: var(--s-ink);
@@ -1721,10 +1812,39 @@
 		font-size: 0.66rem;
 		opacity: 0.6;
 	}
+	.ihead {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+	.flip {
+		display: inline-flex;
+		transform: scaleX(-1);
+	}
+	.close {
+		min-width: 1.8rem;
+		height: 1.8rem;
+		border: 1.5px solid var(--s-ink);
+		background: transparent;
+		color: var(--s-ink);
+		cursor: pointer;
+		font-size: 0.92rem;
+		padding: 0 0.35rem;
+	}
+	.close:hover {
+		background: var(--s-ink);
+		color: var(--s-paper);
+	}
+	.irow .del {
+		display: inline-grid;
+		place-items: center;
+	}
 	.irow {
 		display: flex;
 		gap: 0.2rem;
 		align-items: center;
+		--cp-size: 1.8rem;
 	}
 	.irow button {
 		min-width: 1.8rem;
@@ -1746,6 +1866,7 @@
 	}
 	.irow.dots {
 		flex-wrap: wrap;
+		--cp-size: 1.15rem;
 	}
 	.irow .sep {
 		width: 1px;
@@ -1754,6 +1875,10 @@
 		background: color-mix(in srgb, var(--s-ink) 35%, transparent);
 	}
 	.irow .tool {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.35em;
 		font-family: var(--mono);
 		font-size: 0.7rem;
 		letter-spacing: 0.06em;
@@ -2002,6 +2127,9 @@
 		animation: pop 0.25s var(--ease-out);
 	}
 	.toast .undo {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3em;
 		margin-left: 0.5rem;
 		font: inherit;
 		font-weight: 700;
@@ -2223,8 +2351,14 @@
 		font-size: 0.88rem;
 		opacity: 0.75;
 	}
-	.reuse :global(button) {
+	.reuse :global(button:not(.cp)) {
 		border-radius: 0 !important;
+	}
+	.reuse :global(.chips .cp) {
+		border-radius: 0;
+	}
+	.reuse :global(.swatch.free) {
+		border-radius: 0;
 	}
 
 	/* ------------------------------------------------------------- ghost */
@@ -2429,8 +2563,10 @@
 		.irow {
 			flex-wrap: wrap;
 			gap: 0.25rem;
+			--cp-size: 44px;
 		}
-		.irow button {
+		.irow button,
+		.close {
 			min-width: 44px;
 			height: 44px;
 		}
@@ -2448,6 +2584,7 @@
 		.irow.dots {
 			gap: 0.55rem;
 			padding: 0.3rem 0.2rem;
+			--cp-size: 30px;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

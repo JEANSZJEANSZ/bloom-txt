@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy } from 'svelte';
 	import type { Gift } from '../lib/types';
 	import { extFor, loadVideoFonts, recordGiftVideo, videoDuration, videoSupport, type RecordHandle } from '../lib/videoExport';
@@ -75,21 +76,21 @@
 
 <div class="vid">
 	<div class="head">
-		<span class="k">◉ save as video</span>
+		<span class="k"><Icon name="record" size={14} /> save as video</span>
 	</div>
 	{#if busy}
 		<p class="prog" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} aria-label="Recording the video">
 			<span aria-hidden="true">[{bar}]</span> {Math.round(progress * 100)}% · recording {secs}s
 		</p>
-		<button type="button" class="b ghost" onclick={cancel}>✕ Cancel</button>
+		<button type="button" class="b ghost" onclick={cancel}><Icon name="close" size={14} /> Cancel</button>
 	{:else if file}
 		<div class="row">
-			{#if canShareFile}<button type="button" class="b" onclick={share}>↗ Share video</button>{/if}
-			<a class="b" class:ghost={canShareFile} href={url} download={file.name}>↓ Download {file.name.split('.').pop()?.toUpperCase()}</a>
-			<button type="button" class="b ghost" onclick={make}>↻ Again</button>
+			{#if canShareFile}<button type="button" class="b" onclick={share}><Icon name="share" size={14} /> Share video</button>{/if}
+			<a class="b" class:ghost={canShareFile} href={url} download={file.name}><Icon name="download" size={14} /> Download {file.name.split('.').pop()?.toUpperCase()}</a>
+			<button type="button" class="b ghost" onclick={make}><Icon name="refresh" size={14} /> Again</button>
 		</div>
 	{:else}
-		<button type="button" class="b" onclick={make}>◉ Make a {secs}s video</button>
+		<button type="button" class="b" onclick={make}><Icon name="record" size={14} /> Make a {secs}s video</button>
 	{/if}
 	{#if msg}<p class="note err" role="status">{msg}</p>{/if}
 </div>

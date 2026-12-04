@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import {
 		compactStrokes,
@@ -649,7 +650,7 @@
 		<header>
 			<p class="kicker">Sketchbook · {layer === 'petal' ? (sym ? 'draw one petal' : 'draw the outline') : 'draw the centre'}</p>
 			<h2 id="sk-title">Draw a <em>flower</em></h2>
-			<button type="button" class="x" onclick={onclose} aria-label="Close the sketchbook">×</button>
+			<button type="button" class="x" onclick={onclose} aria-label="Close the sketchbook"><Icon name="close" /></button>
 		</header>
 
 		<div class="cols">
@@ -714,10 +715,10 @@
 				</div>
 				<div class="tools tpl presets">
 					<span>Presets</span>
-					<button type="button" onclick={() => preset('rose')}>✿ Rose</button>
-					<button type="button" onclick={() => preset('lavender')}>⁂ Lavender</button>
-					<button type="button" onclick={() => preset('tulip')}>♢ Tulip</button>
-					<button type="button" onclick={() => preset('daisy')}>✺ Daisy</button>
+					<button type="button" onclick={() => preset('rose')}><Icon name="flower" size={14} /> Rose</button>
+					<button type="button" onclick={() => preset('lavender')}><Icon name="sparkle" size={14} /> Lavender</button>
+					<button type="button" onclick={() => preset('tulip')}><Icon name="heart" size={14} /> Tulip</button>
+					<button type="button" onclick={() => preset('daisy')}><Icon name="star" size={14} /> Daisy</button>
 				</div>
 			</div>
 
@@ -733,10 +734,10 @@
 					></canvas>
 					<span class="tag">live 3D · drag to turn</span>
 					<div class="pv-tools">
-						<button type="button" onclick={toggleSpin} aria-pressed={!spinning} title="Pause / spin (space)">{spinning ? '⏸ Pause' : '▶ Spin'}</button>
-						<button type="button" onclick={() => ((zoom = clampZ(zoom / 1.2)), (dirty = true))} aria-label="Zoom out">−</button>
-						<button type="button" onclick={() => ((zoom = clampZ(zoom * 1.2)), (dirty = true))} aria-label="Zoom in">+</button>
-						<button type="button" onclick={resetView} title="Reset the view">⟲</button>
+						<button type="button" onclick={toggleSpin} aria-pressed={!spinning} title="Pause / spin (space)"><Icon name={spinning ? 'pause' : 'play'} size={13} /> {spinning ? 'Pause' : 'Spin'}</button>
+						<button type="button" onclick={() => ((zoom = clampZ(zoom / 1.2)), (dirty = true))} aria-label="Zoom out"><Icon name="minus" size={14} /></button>
+						<button type="button" onclick={() => ((zoom = clampZ(zoom * 1.2)), (dirty = true))} aria-label="Zoom in"><Icon name="plus" size={14} /></button>
+						<button type="button" onclick={resetView} title="Reset the view" aria-label="Reset the view"><Icon name="rotate-ccw" size={14} /></button>
 					</div>
 				</div>
 
@@ -794,7 +795,7 @@
 				</fieldset>
 
 				<button type="button" class="add" onclick={add} disabled={!canAdd}>
-					{full ? 'Bouquet holds 3 drawn flowers' : initial ? 'Update flower →' : 'Add to bouquet →'}
+					{#if full}Bouquet holds 3 drawn flowers{:else}{initial ? 'Update flower' : 'Add to bouquet'} <Icon name="arrow-right" />{/if}
 				</button>
 			</div>
 		</div>
@@ -1000,6 +1001,7 @@
 		display: flex;
 		gap: 0.35rem;
 		flex-wrap: wrap;
+		--cp-size: 1.9rem;
 	}
 	.chips button {
 		width: 1.9rem;

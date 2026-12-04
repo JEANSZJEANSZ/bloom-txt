@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { OCCASIONS, OCCASION_BY_ID } from '../lib/occasions';
 	import type { Letter, OccasionId } from '../lib/types';
 	import { LIMITS } from '../lib/types';
@@ -34,7 +35,7 @@
 					aria-checked={letter.occasion === o.id}
 					title={o.blurb}
 				>
-					<i aria-hidden="true">{o.seal}</i>
+					<i aria-hidden="true">{#if o.icon}<Icon name={o.icon} size={14} />{:else}{o.seal}{/if}</i>
 					<span>{o.label}</span>
 				</button>
 			{/each}
@@ -52,7 +53,7 @@
 				<span class="k">from</span>
 				<input type="text" maxlength={LIMITS.from} bind:value={letter.from} placeholder="you" autocomplete="off" />
 			</label>
-			<span class="post" aria-hidden="true">{occ.seal}</span>
+			<span class="post" aria-hidden="true">{#if occ.icon}<Icon name={occ.icon} size={16} />{:else}{occ.seal}{/if}</span>
 		</div>
 	</div>
 
@@ -78,7 +79,7 @@
 			<header>
 				<span>No.01</span>
 				<span class="g">{occ.greeting}</span>
-				<b aria-hidden="true">{occ.seal}</b>
+				<b aria-hidden="true">{#if occ.icon}<Icon name={occ.icon} size={16} />{:else}{occ.seal}{/if}</b>
 			</header>
 			<p class="dear">{letter.to ? `Dear ${letter.to},` : 'Hello you,'}</p>
 			<p class="body" class:empty={!preview}>{preview || 'your letter will appear here…'}</p>

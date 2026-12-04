@@ -1,11 +1,14 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { drawGrid, drawGridFast, measureGrid, stageBg, waitForFonts, type DrawMetrics } from '../lib/draw';
 	import { AUTO_YAW_SPEED, gridForDetail, prefersReducedMotion, SLOW_YAW_SPEED } from '../lib/motion';
+	import { tiltDrag, tiltDrift } from '../lib/tilt';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
 	import { DEFAULT_RIBBON, type RibbonId } from '../lib/ribbon';
 	import type { Dress } from '../lib/dress';
 	import { renderBouquet as renderBouquet3d } from '../lib/render';
+	import { densityFor } from '../lib/bouquet3d';
 	import { renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
 	import type { CritterPlacement, Grid, Placement, RenderStyle } from '../lib/types';
 	import { emptyGrid } from '../lib/stems';
@@ -77,6 +80,7 @@
 	let kickV = 0;
 	let vel = reduced ? 0 : AUTO_YAW_SPEED * 0.6;
 	let vPitch = 0;
+	let tiltIdle = 0;
 	let time = 0;
 	let grownAt = -1;
 	let canvas: HTMLCanvasElement | undefined;
@@ -115,6 +119,8 @@
 			rows: grid.rows,
 			ribbon,
 			dress,
+			// Magnified, finer points keep the petals dense (same trick as the maker stage).
+			...(zoom > 1.6 && look !== 'retro' ? { fill: densityFor(grid.cols) / 1.6 } : {}),
 		};
 	}
 
@@ -196,17 +202,15 @@
 				}
 			}
 			if (growthV >= 1 && grownAt < 0) grownAt = time;
-			if (!dragging) {
+			if (dragging) tiltIdle = 0;
+			else {
 				yaw += vel * dt;
-				pitch += vPitch * dt;
+				({ pitch, vPitch, idle: tiltIdle } = tiltDrift({ pitch, vPitch, idle: tiltIdle }, dt));
 				if (autoRotate) vel += ((reduced ? SLOW_YAW_SPEED : AUTO_YAW_SPEED * 0.6) - vel) * Math.min(1, dt * 1.6);
 				else {
 					vel *= Math.pow(0.9, dt * 60);
 					if (Math.abs(vel) < 0.01) vel = 0;
 				}
-				vPitch *= Math.pow(0.88, dt * 60);
-				// tilt drifts home when let go
-				pitch += (0 - pitch) * Math.min(1, dt * 0.8);
 			}
 			zoom += (zoomTarget - zoom) * Math.min(1, dt * 8);
 			kickV *= Math.pow(0.04, dt);
@@ -327,8 +331,7 @@
 		yaw += (dx / wpx) * Math.PI;
 		vel = Math.max(-8, Math.min(8, ((dx / wpx) * Math.PI) / dt));
 		if (e.pointerType === 'mouse') {
-			pitch = Math.max(-0.55, Math.min(0.55, pitch + (dy / wpx) * 1.6));
-			vPitch = Math.max(-3, Math.min(3, ((dy / wpx) * 1.6) / dt));
+			({ pitch, vPitch } = tiltDrag({ pitch, vPitch }, dy, wpx, dt));
 		}
 		lastX = e.clientX;
 		lastY = e.clientY;
@@ -413,10 +416,10 @@
 	<header class="bar">
 		<span class="lbl"><i class="dot" aria-hidden="true"></i>{label}</span>
 		<span class="ctl">
-			<button type="button" onclick={toggleSpin} aria-pressed={!autoRotate} aria-label={autoRotate ? 'Pause the turntable' : 'Spin the bouquet'} title="Pause / spin (R)">{autoRotate ? '❚❚' : '▶'}</button>
-			<button type="button" onclick={() => ((zoomTarget = Math.max(0.7, zoomTarget / 1.15)), wake())} aria-label="Zoom out">−</button>
-			<button type="button" onclick={() => ((zoomTarget = Math.min(2.6, zoomTarget * 1.15)), wake())} aria-label="Zoom in">+</button>
-			<button type="button" onclick={resetView} aria-label="Reset the view" title="Reset view">⟲</button>
+			<button type="button" onclick={toggleSpin} aria-pressed={!autoRotate} aria-label={autoRotate ? 'Pause the turntable' : 'Spin the bouquet'} title="Pause / spin (R)"><Icon name={autoRotate ? 'pause' : 'play'} size={14} /></button>
+			<button type="button" onclick={() => ((zoomTarget = Math.max(0.7, zoomTarget / 1.15)), wake())} aria-label="Zoom out"><Icon name="minus" size={14} /></button>
+			<button type="button" onclick={() => ((zoomTarget = Math.min(2.6, zoomTarget * 1.15)), wake())} aria-label="Zoom in"><Icon name="plus" size={14} /></button>
+			<button type="button" onclick={resetView} aria-label="Reset the view" title="Reset view"><Icon name="rotate-ccw" size={14} /></button>
 		</span>
 	</header>
 	<div

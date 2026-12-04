@@ -12,7 +12,10 @@ import {
 	type CustomFlower,
 } from './customFlower';
 import { OPEN_KEYS, SLOT_COUNT } from './flora3d';
-import { decodeDress, encodeDress, type Dress } from './dress';
+import { cleanDeco, cleanDress, DECO_IDS, DECO_META, decodeDress, encodeDress, settleDress, type DrawnDeco, type Dress } from './dress';
+import { buildScene3, densityFor } from './bouquet3d';
+import { buildDecos, DECO_SID } from './dress3d';
+import { clampMove, DECO_MOVE_LIMIT } from './move3';
 import { pickDeco, pickFlower, renderBouquet } from './render';
 import { decodeGift, encodeGift } from './share';
 import { sampleGift } from './defaults';
@@ -199,5 +202,83 @@ describe('seed-packet previews', () => {
 			const ink = out.grid.flat().filter((c) => c && c.ch.trim()).length;
 			expect(ink).toBeGreaterThan(20);
 		}
+	});
+});
+
+describe('free decorations and drawn charms', () => {
+	const art = (): DrawnDeco => ({ strokes: compactStrokes([blob(14, 3)], 160), ink: ['e3142e'], mirror: false });
+	const withArt = (deco: Dress['deco'], pool: DrawnDeco[] = [art()]): Dress => ({ art: pool, deco });
+
+	it('round-trips a drawn charm and its pool; the index rides in the text slot', () => {
+		const d = withArt([{ id: 'mine', art: 0, x: 0.3, s: 1.2 }]);
+		const p = JSON.parse(JSON.stringify(encodeDress(d)));
+		expect(p.dd).toHaveLength(1);
+		expect(p.x[0][0]).toBe('m');
+		expect(p.x[0][6]).toBe('~0');
+		const back = decodeDress(p)!;
+		expect(back.deco).toEqual([{ id: 'mine', art: 0, x: 0.3, y: 0, z: 0, s: 1.2 }].map((x) => cleanDeco(x)));
+		expect(back.art).toEqual(d.art);
+		const g: Gift = { ...sampleGift(), dress: d };
+		expect(decodeGift(encodeGift(g))!.dress?.art).toEqual(d.art);
+	});
+
+	it('shares one pool entry between duplicates and prunes unused drawings', () => {
+		const pool = [art(), { ...art(), ink: ['4da3ff'] }];
+		const two = withArt([{ id: 'mine', art: 1 }, { id: 'mine', art: 1, x: 0.1 }], pool);
+		const c = cleanDress(two)!;
+		expect(c.art).toHaveLength(1);
+		expect(c.art![0].ink).toEqual(['4da3ff']);
+		expect(c.deco!.map((x) => x.art)).toEqual([0, 0]);
+		expect(cleanDress(withArt([{ id: 'heart' }]))?.art).toBeUndefined();
+		expect(settleDress(withArt([{ id: 'heart' }])).art).toBeUndefined();
+		expect(settleDress(withArt([{ id: 'mine', art: 1 }], pool)).art).toHaveLength(1);
+	});
+
+	it('drops a drawn charm whose pool index is invalid, and old decoders skip it', () => {
+		expect(cleanDress(withArt([{ id: 'mine', art: 5 }, { id: 'tag', text: 'hi' }]))?.deco).toEqual([{ id: 'tag', text: 'hi' }]);
+		expect(cleanDress({ deco: [{ id: 'mine', art: 0 }] })).toBeUndefined();
+		expect(decodeDress({ x: [['m', '', 0, 0, 0, 100, '~3']], dd: [] })).toBeUndefined();
+		// An old reader only knows the other codes, so it just skips 'm'.
+		const known = DECO_IDS.filter((k) => k !== 'mine').map((k) => DECO_META[k].code);
+		expect(known).not.toContain('m');
+	});
+
+	it('keeps the legacy token byte-identical', () => {
+		expect(encodeGift(decodeGift(legacy.token)!)).toBe(legacy.token);
+	});
+
+	it('lets decorations roam to 1.6 while flowers stay at 0.8', () => {
+		const d = cleanDress({ deco: [{ id: 'tag', x: 1.6, y: -1.6, z: 3 }] })!;
+		expect(d.deco![0]).toMatchObject({ x: 1.6, y: -1.6, z: 1.6 });
+		const back = decodeDress(JSON.parse(JSON.stringify(encodeDress(d))))!;
+		expect(back.deco![0]).toMatchObject({ x: 1.6, y: -1.6, z: 1.6 });
+		expect(clampMove(2)).toBe(0.8);
+		expect(clampMove(2, DECO_MOVE_LIMIT)).toBe(1.6);
+	});
+
+	it('draws no string from the tie to a tag or charm', () => {
+		const scene = buildScene3(sampleGift().flowers, densityFor(120), undefined, undefined);
+		const knot = { x: 0, y: scene.tie.y, z: scene.band + 0.02 };
+		for (const id of ['tag', 'heart', 'star'] as const) {
+			const b = buildDecos(scene, [{ id, x: 1.2 }], densityFor(120));
+			const g = b.groups[0];
+			let nearest = Infinity;
+			let farthest = 0;
+			for (let k = 0; k < g.pos.length; k += 3) {
+				const dd = Math.hypot(g.pos[k] - knot.x, g.pos[k + 1] - knot.y, g.pos[k + 2] - knot.z);
+				nearest = Math.min(nearest, dd);
+				farthest = Math.max(farthest, Math.hypot(g.pos[k] - b.homes[0].x - 1.2, g.pos[k + 1] - b.homes[0].y, g.pos[k + 2] - b.homes[0].z));
+			}
+			expect(nearest).toBeGreaterThan(0.9);
+			expect(farthest).toBeLessThan(0.2); // everything stays on the item
+		}
+	});
+
+	it('builds its own pickable group for a drawn charm', () => {
+		const scene = buildScene3(sampleGift().flowers, densityFor(120), undefined, undefined);
+		const b = buildDecos(scene, [{ id: 'heart' }, { id: 'mine', art: 0 }], densityFor(120), [art()]);
+		expect(b.groups).toHaveLength(2);
+		expect(b.groups[1].sid).toBe(DECO_SID + 1);
+		expect(b.groups[1].pos.length).toBeGreaterThan(30);
 	});
 });

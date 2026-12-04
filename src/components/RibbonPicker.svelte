@@ -111,5 +111,9 @@
 	.swatch.free {
 		cursor: default;
 		text-transform: none;
+		--cp-size: 1.05rem;
+	}
+	.swatch.free :global(.cp) {
+		border-width: 1px;
 	}
 </style>

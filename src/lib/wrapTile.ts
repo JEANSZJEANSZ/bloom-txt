@@ -47,16 +47,12 @@ export function cleanTile(t: unknown): WrapTile | undefined {
 	return out;
 }
 
-/** Link form: [n, bg, inks, packed cells, half-drop 1/0]. */
-export type TilePayload = [number, string, string[], string, number?];
-
-export function encodeTile(t0: WrapTile): TilePayload | undefined {
-	const t = cleanTile(t0);
-	if (!t) return undefined;
+/** Pack 3-bit cells (values 0–7) into base64 text, 2 cells per character. */
+export function packCells(px: number[]): string {
 	let bits = 0;
 	let acc = 0;
 	let s = '';
-	for (const v of t.px) {
+	for (const v of px) {
 		acc = (acc << 3) | (v & 7);
 		bits += 3;
 		while (bits >= 6) {
@@ -66,6 +62,36 @@ export function encodeTile(t0: WrapTile): TilePayload | undefined {
 		acc &= (1 << bits) - 1;
 	}
 	if (bits) s += B64[(acc << (6 - bits)) & 63];
+	return s;
+}
+
+/** Inverse of `packCells`: `count` cells, missing tail = 0. Undefined on a bad character. */
+export function unpackCells(s: string, count: number): number[] | undefined {
+	const px: number[] = [];
+	let acc = 0;
+	let bits = 0;
+	for (const ch of s) {
+		const v = B64.indexOf(ch);
+		if (v < 0) return undefined;
+		acc = (acc << 6) | v;
+		bits += 6;
+		while (bits >= 3 && px.length < count) {
+			bits -= 3;
+			px.push((acc >> bits) & 7);
+		}
+		acc &= (1 << bits) - 1;
+	}
+	while (px.length < count) px.push(0);
+	return px;
+}
+
+/** Link form: [n, bg, inks, packed cells, half-drop 1/0]. */
+export type TilePayload = [number, string, string[], string, number?];
+
+export function encodeTile(t0: WrapTile): TilePayload | undefined {
+	const t = cleanTile(t0);
+	if (!t) return undefined;
+	let s = packCells(t.px);
 	// Trailing paper cells are implicit.
 	s = s.replace(/A+$/, '');
 	const out: TilePayload = [t.n, t.bg, t.ink, s];
@@ -77,21 +103,8 @@ export function decodeTile(p: unknown): WrapTile | undefined {
 	if (!Array.isArray(p) || p.length < 4) return undefined;
 	const [n, bg, ink, s, off] = p as TilePayload;
 	if (!(TILE_SIZES as readonly number[]).includes(n) || typeof s !== 'string' || s.length > 1000) return undefined;
-	const px: number[] = [];
-	let acc = 0;
-	let bits = 0;
-	for (const ch of s) {
-		const v = B64.indexOf(ch);
-		if (v < 0) return undefined;
-		acc = (acc << 6) | v;
-		bits += 6;
-		while (bits >= 3 && px.length < n * n) {
-			bits -= 3;
-			px.push((acc >> bits) & 7);
-		}
-		acc &= (1 << bits) - 1;
-	}
-	while (px.length < n * n) px.push(0);
+	const px = unpackCells(s, n * n);
+	if (!px) return undefined;
 	return cleanTile({ n, bg, ink: Array.isArray(ink) ? ink : [], px, off: off === 1 });
 }
 

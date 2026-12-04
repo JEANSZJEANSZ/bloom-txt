@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy } from 'svelte';
 	import {
 		TUNES,
@@ -181,7 +182,7 @@
 			{@const on = music.kind === 'tune' && music.id === id}
 			<div class="row" class:on>
 				<button type="button" class="pick" role="radio" aria-checked={on} onclick={() => chooseTune(id)}>
-					<i aria-hidden="true">{TUNES[id].glyph}</i>
+					<i aria-hidden="true">{#if TUNES[id].icon}<Icon name={TUNES[id].icon} size={16} />{:else}{TUNES[id].glyph}{/if}</i>
 					<span class="title">{TUNES[id].name}</span>
 					<span class="blurb">{TUNES[id].blurb}</span>
 				</button>
@@ -192,13 +193,13 @@
 					aria-pressed={previewing === id}
 					onclick={() => preview(id)}
 				>
-					{#if previewing === id}<span class="bars" aria-hidden="true">{bars}</span>■{:else}▶{/if}
+					{#if previewing === id}<span class="bars" aria-hidden="true">{bars}</span><Icon name="stop" size={14} />{:else}<Icon name="play" size={14} />{/if}
 				</button>
 			</div>
 		{/each}
 		<div class="row yt-row" class:on={music.kind === 'youtube' && ytOpen}>
 			<button type="button" class="pick" role="radio" aria-checked={music.kind === 'youtube' && ytOpen} onclick={openYt}>
-				<i aria-hidden="true">▶</i>
+				<i aria-hidden="true"><Icon name="play" size={16} /></i>
 				<span class="title">Your song</span>
 				<span class="blurb">Paste a YouTube link, loop the best part.</span>
 			</button>
@@ -214,17 +215,17 @@
 				<label class="f">
 					<span>start</span>
 					<span class="tf">
-						<button type="button" onclick={() => nudge('s', -5)} aria-label="Start 5 seconds earlier">−</button>
+						<button type="button" onclick={() => nudge('s', -5)} aria-label="Start 5 seconds earlier"><Icon name="minus" size={14} /></button>
 						<input type="text" inputmode="numeric" placeholder="0:45" bind:value={ytStart} aria-invalid={sSec == null} />
-						<button type="button" onclick={() => nudge('s', 5)} aria-label="Start 5 seconds later">+</button>
+						<button type="button" onclick={() => nudge('s', 5)} aria-label="Start 5 seconds later"><Icon name="plus" size={14} /></button>
 					</span>
 				</label>
 				<label class="f">
 					<span>end</span>
 					<span class="tf">
-						<button type="button" onclick={() => nudge('e', -5)} aria-label="End 5 seconds earlier">−</button>
+						<button type="button" onclick={() => nudge('e', -5)} aria-label="End 5 seconds earlier"><Icon name="minus" size={14} /></button>
 						<input type="text" inputmode="numeric" placeholder="1:30" bind:value={ytEnd} aria-invalid={eSec == null} />
-						<button type="button" onclick={() => nudge('e', 5)} aria-label="End 5 seconds later">+</button>
+						<button type="button" onclick={() => nudge('e', 5)} aria-label="End 5 seconds later"><Icon name="plus" size={14} /></button>
 					</span>
 				</label>
 			</div>
@@ -232,11 +233,11 @@
 				{#if ytErr}<b>{ytErr}</b>{:else if parsed && sSec != null && eSec != null}loops {formatTime(sSec)} → {formatTime(eSec)} · {eSec - sSec}s (max {YT_MAX_CLIP / 60} min){:else}mm:ss · up to {YT_MAX_CLIP / 60} minutes{/if}
 			</p>
 			<button type="button" class="ytplay" onclick={previewYt} disabled={!parsed || !!ytErr} aria-pressed={ytPrev}>
-				{ytPrev ? '■ Stop preview' : '▶ Preview the clip'}
+				<Icon name={ytPrev ? 'stop' : 'play'} size={13} /> {ytPrev ? 'Stop preview' : 'Preview the clip'}
 			</button>
 			{#if ytPrev && !ytNote}
 				<p class="ytnow" role="status">
-					<span class="ic" aria-hidden="true">{ytPlaying ? '♪' : '…'}</span>
+					<span class="ic" aria-hidden="true">{#if ytPlaying}<Icon name="note" size={14} />{:else}…{/if}</span>
 					<span class="w"><b>{ytMeta?.title || 'loading the song…'}</b>{#if ytMeta?.artist}<i>{ytMeta.artist}</i>{/if}</span>
 				</p>
 			{/if}

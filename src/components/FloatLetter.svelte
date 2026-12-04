@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { OCCASION_BY_ID } from '../lib/occasions';
 	import { decodeFrame, graphemes, wordTokens } from '../lib/glyphs';
@@ -121,7 +122,7 @@
 	<header>
 		<span class="no">No.01</span>
 		<span class="occ">{occasion.greeting}</span>
-		<span class="stamp" aria-hidden="true">✿</span>
+		<span class="stamp" aria-hidden="true"><Icon name="flower" size={18} /></span>
 	</header>
 	<p class="dear" aria-label={dearFull}>{dear || '\u00a0'}</p>
 	{#if letter.message}

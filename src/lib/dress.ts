@@ -1,3 +1,4 @@
+import type { IconName } from './icons';
 import { cleanTile, decodeTile, encodeTile, type TilePayload, type WrapTile } from './wrapTile';
 import { qFrom, qFromInts, qStore, qToInts } from './rot3';
 /**
@@ -6,6 +7,7 @@ import { qFrom, qFromInts, qStore, qToInts } from './rot3';
  * optional; a gift without it looks exactly like before.
  */
 import { compactStrokes, isHex6, PAD_MAX } from './customFlower';
+import { DECO_MOVE_LIMIT } from './move3';
 
 export type BowStyle = 'classic' | 'big' | 'double' | 'knot' | 'drawn' | 'none';
 export const BOW_STYLES: BowStyle[] = ['classic', 'big', 'double', 'knot', 'drawn', 'none'];
@@ -39,22 +41,25 @@ export const WRAP_DEFAULT_COLOR: Record<WrapStyle, string> = {
 	drawn: 'f8f3ea',
 };
 
-export type DecoId = 'butterfly' | 'tag' | 'streamer' | 'sparkle' | 'pearls' | 'breath' | 'heart' | 'star';
-export const DECO_IDS: DecoId[] = ['butterfly', 'tag', 'streamer', 'sparkle', 'pearls', 'breath', 'heart', 'star'];
-export const DECO_META: Record<DecoId, { name: string; glyph: string; color: string; code: string }> = {
+export type DecoId = 'butterfly' | 'tag' | 'streamer' | 'sparkle' | 'pearls' | 'breath' | 'heart' | 'star' | 'mine';
+export const DECO_IDS: DecoId[] = ['butterfly', 'tag', 'streamer', 'sparkle', 'pearls', 'breath', 'heart', 'star', 'mine'];
+export const DECO_META: Record<DecoId, { name: string; glyph: string; icon?: IconName; color: string; code: string }> = {
 	butterfly: { name: 'Butterfly', glyph: '}{', color: 'ffb347', code: 'b' },
 	tag: { name: 'Gift tag', glyph: '[≡]', color: 'fff3d6', code: 't' },
 	streamer: { name: 'Streamers', glyph: '§', color: 'ff8ad4', code: 's' },
-	sparkle: { name: 'Sparkles', glyph: '✦', color: 'fff2a8', code: 'k' },
+	sparkle: { name: 'Sparkles', glyph: '✦', icon: 'sparkle', color: 'fff2a8', code: 'k' },
 	pearls: { name: 'Pearls', glyph: 'oOo', color: 'f6f3ec', code: 'p' },
 	breath: { name: "Baby's breath", glyph: '∴', color: 'ffffff', code: 'f' },
-	heart: { name: 'Heart charm', glyph: '♥', color: 'ff4d6d', code: 'h' },
-	star: { name: 'Star charm', glyph: '★', color: 'ffd23d', code: 'r' },
+	heart: { name: 'Heart charm', glyph: '♥', icon: 'heart', color: 'ff4d6d', code: 'h' },
+	star: { name: 'Star charm', glyph: '★', icon: 'star', color: 'ffd23d', code: 'r' },
+	mine: { name: 'My drawing', glyph: '/', icon: 'pencil', color: 'ff8ad4', code: 'm' },
 };
 export const MAX_DECOS = 10;
 export const TAG_MAX = 14;
 export const MAX_BOW_POINTS = 160;
 export const MAX_BOW_STROKES = 10;
+/** Distinct hand-drawn decorations per gift (one drawing can be placed several times). */
+export const MAX_DRAWN_DECOS = 3;
 
 export type Deco = {
 	id: DecoId;
@@ -62,7 +67,7 @@ export type Deco = {
 	q?: [number, number, number];
 	/** Colour, hex without '#'; missing = the item's default. */
 	c?: string;
-	/** Offset from the item's home spot (world units, ±0.8). */
+	/** Offset from the item's home spot (world units, ±DECO_MOVE_LIMIT). */
 	x?: number;
 	y?: number;
 	z?: number;
@@ -70,6 +75,8 @@ export type Deco = {
 	s?: number;
 	/** Gift tag text. */
 	text?: string;
+	/** 'mine' only: index into `Dress.art`. */
+	art?: number;
 };
 
 export type DrawnBow = {
@@ -81,11 +88,16 @@ export type DrawnBow = {
 	mirror: boolean;
 };
 
+/** A hand-drawn decoration: same shape as a drawn bow. */
+export type DrawnDeco = DrawnBow;
+
 export type Dress = {
 	bow?: BowStyle;
 	/** Second bow colour (tails + knot), hex. */
 	bow2?: string;
 	drawn?: DrawnBow;
+	/** Pool of hand-drawn decorations; `mine` decos point into it by index. */
+	art?: DrawnDeco[];
 	wrap?: WrapStyle;
 	wrapC?: string;
 	/** Hand-drawn repeating paper (used when wrap = 'drawn'). */
@@ -94,7 +106,6 @@ export type Dress = {
 };
 
 const ALPHA = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
-const LIM = 0.8;
 
 function num(v: unknown, d: number): number {
 	return typeof v === 'number' && Number.isFinite(v) ? v : d;
@@ -115,9 +126,9 @@ export function cleanDeco(d: unknown): Deco | null {
 	if (!DECO_IDS.includes(r.id)) return null;
 	const out: Deco = { id: r.id };
 	if (isHex6(r.c) && r.c !== DECO_META[r.id].color) out.c = r.c;
-	const x = clamp(num(r.x, 0), -LIM, LIM);
-	const y = clamp(num(r.y, 0), -LIM, LIM);
-	const z = clamp(num(r.z, 0), -LIM, LIM);
+	const x = clamp(num(r.x, 0), -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT);
+	const y = clamp(num(r.y, 0), -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT);
+	const z = clamp(num(r.z, 0), -DECO_MOVE_LIMIT, DECO_MOVE_LIMIT);
 	const s = clamp(num(r.s, 1), 0.5, 2);
 	if (Math.abs(x) >= 0.005) out.x = Math.round(x * 100) / 100;
 	if (Math.abs(y) >= 0.005) out.y = Math.round(y * 100) / 100;
@@ -128,6 +139,11 @@ export function cleanDeco(d: unknown): Deco | null {
 	if (r.id === 'tag') {
 		const t = cleanTagText(r.text);
 		if (t) out.text = t;
+	}
+	if (r.id === 'mine') {
+		// Index into the drawing pool; validated against the pool in cleanDress.
+		if (typeof r.art !== 'number' || !Number.isInteger(r.art) || r.art < 0 || r.art >= MAX_DRAWN_DECOS) return null;
+		out.art = r.art;
 	}
 	return out;
 }
@@ -156,6 +172,40 @@ export function cleanDrawnBow(b: unknown): DrawnBow | undefined {
 	return { strokes, ink, mirror: r.mirror !== false };
 }
 
+/**
+ * Keep only the drawings that decorations use, re-indexed in order of first use;
+ * decorations whose drawing is missing are dropped.
+ */
+function settleArt(deco: Deco[], pool: (DrawnDeco | undefined)[]): { deco: Deco[]; art: DrawnDeco[] } {
+	const map = new Map<number, number>();
+	const art: DrawnDeco[] = [];
+	const out: Deco[] = [];
+	for (const d of deco) {
+		if (d.id !== 'mine') {
+			out.push(d);
+			continue;
+		}
+		const src = pool[d.art ?? -1];
+		if (!src) continue;
+		let ix = map.get(d.art!);
+		if (ix === undefined) {
+			ix = art.length;
+			map.set(d.art!, ix);
+			art.push(src);
+		}
+		out.push({ ...d, art: ix });
+	}
+	return { deco: out, art };
+}
+
+/** Drop unused drawings from a live (uncleaned) dress and re-index the rest. */
+export function settleDress(d: Dress): Dress {
+	const { art, ...rest } = d;
+	if (!d.deco) return rest;
+	const s = settleArt(d.deco, art ?? []);
+	return { ...rest, deco: s.deco, ...(s.art.length ? { art: s.art } : {}) };
+}
+
 /** Canonical dress (defaults dropped); undefined when it is all defaults. */
 export function cleanDress(d: unknown): Dress | undefined {
 	if (!d || typeof d !== 'object') return undefined;
@@ -174,8 +224,10 @@ export function cleanDress(d: unknown): Dress | undefined {
 	if (tile) out.tile = tile;
 	if (out.wrap === 'drawn' && !tile) delete out.wrap;
 	if (Array.isArray(r.deco)) {
-		const deco = r.deco.map(cleanDeco).filter((x): x is Deco => !!x).slice(0, MAX_DECOS);
-		if (deco.length) out.deco = deco;
+		const pool = (Array.isArray(r.art) ? r.art : []).slice(0, MAX_DRAWN_DECOS).map(cleanDrawnBow);
+		const settled = settleArt(r.deco.map(cleanDeco).filter((x): x is Deco => !!x).slice(0, MAX_DECOS), pool);
+		if (settled.deco.length) out.deco = settled.deco;
+		if (settled.art.length) out.art = settled.art;
 	}
 	return Object.keys(out).length ? out : undefined;
 }
@@ -184,18 +236,41 @@ export function cleanDress(d: unknown): Dress | undefined {
 export type DressPayload = {
 	b?: string;
 	b2?: string;
-	/** Drawn bow: [strokes, inkIndexChars, palette, mirror 1/0]. */
-	d?: [string, string, string[], number];
+	/** Drawn bow. */
+	d?: StrokesPayload;
 	w?: string;
 	wc?: string;
 	/** Drawn paper tile: [n, paper, inks, packed cells, half-drop?]. */
 	t?: TilePayload;
-	/** Decorations: [code, colour or '', x, y, z (hundredths), scale %, text?]. */
+	/** Decorations: [code, colour or '', x, y, z (hundredths), scale %, text?]. A `mine` row keeps "~N" (pool index) in the text slot. */
 	x?: (string | number | number[])[][];
+	/** Pool of drawn decorations, each in the same form as `d`. */
+	dd?: StrokesPayload[];
 };
 
-function encStrokes(strokes: number[][]): string {
-	return strokes.map((st) => st.map((v) => ALPHA[v & 63]).join('')).join('.');
+/** A drawing on the wire: [strokes, inkIndexChars, palette, mirror 1/0]. */
+type StrokesPayload = [string, string, string[], number];
+
+function encodeStrokes(d: DrawnBow): StrokesPayload {
+	const pal: string[] = [];
+	for (const h of d.ink) if (!pal.includes(h)) pal.push(h);
+	const strokes = d.strokes.map((st) => st.map((v) => ALPHA[v & 63]).join('')).join('.');
+	return [strokes, d.ink.map((h) => ALPHA[pal.indexOf(h)]).join(''), pal, d.mirror ? 1 : 0];
+}
+
+function decodeStrokes(p: unknown): DrawnBow | undefined {
+	if (!Array.isArray(p) || typeof p[0] !== 'string') return undefined;
+	const pal = Array.isArray(p[2]) ? p[2] : [];
+	const ix = typeof p[1] === 'string' ? p[1] : '';
+	const strokes = p[0].split('.').map((s) => {
+		const out: number[] = [];
+		for (const ch of s) {
+			const v = ALPHA.indexOf(ch);
+			if (v >= 0) out.push(v);
+		}
+		return out.length % 2 ? out.slice(0, -1) : out;
+	});
+	return { strokes, ink: strokes.map((_, i) => pal[ALPHA.indexOf(ix[i] ?? '0')] ?? 'ff8ad4'), mirror: p[3] !== 0 };
 }
 
 export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
@@ -205,10 +280,9 @@ export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
 	if (d.bow) p.b = d.bow;
 	if (d.bow2) p.b2 = d.bow2;
 	if (d.drawn) {
-		const pal: string[] = [];
-		for (const h of d.drawn.ink) if (!pal.includes(h)) pal.push(h);
-		p.d = [encStrokes(d.drawn.strokes), d.drawn.ink.map((h) => ALPHA[pal.indexOf(h)]).join(''), pal, d.drawn.mirror ? 1 : 0];
+		p.d = encodeStrokes(d.drawn);
 	}
+	if (d.art) p.dd = d.art.map(encodeStrokes);
 	if (d.wrap) p.w = d.wrap;
 	if (d.wrapC) p.wc = d.wrapC;
 	if (d.tile) p.t = encodeTile(d.tile);
@@ -222,8 +296,9 @@ export function encodeDress(d0: Dress | undefined): DressPayload | undefined {
 				Math.round((x.z ?? 0) * 100),
 				Math.round((x.s ?? 1) * 100),
 			];
-			if (x.q) row.push(x.text ?? '', qToInts(x.q));
-			else if (x.text) row.push(x.text);
+			const text = x.id === 'mine' ? `~${x.art}` : x.text;
+			if (x.q) row.push(text ?? '', qToInts(x.q));
+			else if (text) row.push(text);
 			else {
 				const def: (string | number)[] = ['', '', 0, 0, 0, 100];
 				while (row.length > 1 && row[row.length - 1] === def[row.length - 1]) row.pop();
@@ -240,18 +315,12 @@ export function decodeDress(p: unknown): Dress | undefined {
 	const d: Dress = {};
 	if (typeof r.b === 'string') d.bow = r.b as BowStyle;
 	if (typeof r.b2 === 'string') d.bow2 = r.b2;
-	if (Array.isArray(r.d) && typeof r.d[0] === 'string') {
-		const pal = Array.isArray(r.d[2]) ? r.d[2] : [];
-		const ix = typeof r.d[1] === 'string' ? r.d[1] : '';
-		const strokes = r.d[0].split('.').map((s) => {
-			const out: number[] = [];
-			for (const ch of s) {
-				const v = ALPHA.indexOf(ch);
-				if (v >= 0) out.push(v);
-			}
-			return out.length % 2 ? out.slice(0, -1) : out;
-		});
-		d.drawn = { strokes, ink: strokes.map((_, i) => pal[ALPHA.indexOf(ix[i] ?? '0')] ?? 'ff8ad4'), mirror: r.d[3] !== 0 };
+	const bow = decodeStrokes(r.d);
+	if (bow) d.drawn = bow;
+	if (Array.isArray(r.dd)) {
+		const pool = r.dd.slice(0, MAX_DRAWN_DECOS).map(decodeStrokes);
+		// Keep slots aligned with the rows' indices; cleanDress drops gaps.
+		d.art = pool as DrawnDeco[];
 	}
 	if (typeof r.w === 'string') d.wrap = r.w as WrapStyle;
 	if (typeof r.wc === 'string') d.wrapC = r.wc;
@@ -270,7 +339,11 @@ export function decodeDress(p: unknown): Dress | undefined {
 				y: n(3, 0) / 100,
 				z: n(4, 0) / 100,
 				s: n(5, 100) / 100,
-				...(typeof row[6] === 'string' && row[6] ? { text: row[6] } : {}),
+				...(id === 'mine'
+					? { art: /^~\d+$/.test(String(row[6])) ? Number((row[6] as string).slice(1)) : -1 }
+					: typeof row[6] === 'string' && row[6]
+						? { text: row[6] }
+						: {}),
 				...(Array.isArray(row[7]) ? { q: qFromInts(row[7]) } : {}),
 			});
 		}

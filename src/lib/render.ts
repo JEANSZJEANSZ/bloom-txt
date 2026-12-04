@@ -3,7 +3,7 @@ import { cleanDress, dressKey, type Dress } from './dress';
 import { buildDecos, DECO_SID, type DecoBuild } from './dress3d';
 import { DEFAULT_RIBBON, ribbonOf, type RibbonId } from './ribbon';
 import { customKey } from './customFlower';
-import { crawlAlong, critterFrames, flapFrame, flyerPose } from './critters';
+import { crawlAlong, critterFrames, critterTraits, flapFrame, flyerPose, GLOW_HALO, GLOW_HALO_COLOR, glowLevel } from './critters';
 import { OPEN_KEYS, SLOT_ANTHER, SLOT_FILAMENT } from './flora3d';
 import { frameCount } from './flowers';
 import { shadeHex, TERMINAL_BG } from './palette';
@@ -57,6 +57,8 @@ export type RenderOptions = {
 	pitch?: number;
 	/** Zoom about the grid centre (1 = fitted). */
 	zoom?: number;
+	/** Shift of the zoomed picture, in grid cells (maker stage pan). Default none. */
+	pan?: { x: number; y: number };
 	/** World height to zoom in on (centred in the grid). */
 	zoomAt?: number;
 	/** Index of the selected flower: drawn brighter with an accent outline. */
@@ -305,7 +307,7 @@ export function pickFlower(col: number, row: number, radius = 2): number {
 }
 const particleCache = new Map<number, Particle[]>();
 
-const sceneKeyByArray = new WeakMap<Placement[], { sp: number; ribbon: RibbonId; dk: string; key: string }>();
+const sceneKeyByArray = new WeakMap<Placement[], { sp: number; gsp: number; ribbon: RibbonId; dk: string; key: string }>();
 
 /** Everything about a placement that changes its geometry. */
 export function flowerKey(f: Placement): string {
@@ -319,8 +321,9 @@ export function flowerKey(f: Placement): string {
 /** The parts of the dress that live in the cached scene (decorations are built separately). */
 function bodyDress(d: Dress | undefined): Dress | undefined {
 	if (!d) return undefined;
-	const { deco: _deco, ...rest } = d;
+	const { deco: _deco, art: _art, ...rest } = d;
 	void _deco;
+	void _art;
 	return cleanDress(rest);
 }
 
@@ -330,25 +333,37 @@ function dressKeys(d: Dress | undefined): { body: string; deco: string; clean: D
 	let hit = dressKeyCache.get(d);
 	if (!hit) {
 		const clean = cleanDress(d);
-		hit = { body: dressKey(bodyDress(clean)), deco: clean?.deco ? JSON.stringify(clean.deco) : '', clean };
+		hit = { body: dressKey(bodyDress(clean)), deco: clean?.deco ? JSON.stringify([clean.deco, clean.art]) : '', clean };
 		dressKeyCache.set(d, hit);
 	}
 	return hit;
 }
 
-function sceneFor(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress?: Dress): { scene: Scene3; key: string } {
+/**
+ * Finer point spacing for stems and leaves while zoomed in. They are thin, so
+ * once magnified their samples land several cells apart and the stalks fall
+ * into dotted lines. Stepped in halves and capped, so a zoom gesture rebuilds
+ * the scene a few times at most. Below zoom 1.5 returns `sp` unchanged.
+ */
+export function greenSpacing(sp: number, baseSp: number, zoom: number): number {
+	if (zoom < 1.5) return sp;
+	const boost = Math.min(5, Math.floor(zoom * 3) / 2);
+	return Math.round(Math.min(sp, baseSp / boost) * 1e5) / 1e5;
+}
+
+function sceneFor(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress?: Dress, gsp: number = sp): { scene: Scene3; key: string } {
 	const bow = ribbonOf(ribbon);
 	const dk = dressKeys(dress);
 	const memo = sceneKeyByArray.get(flowers);
 	let key: string;
-	if (memo && memo.sp === sp && memo.ribbon === bow && memo.dk === dk.body) key = memo.key;
+	if (memo && memo.sp === sp && memo.gsp === gsp && memo.ribbon === bow && memo.dk === dk.body) key = memo.key;
 	else {
-		key = `${sp}|${bow}|${dk.body}|${flowers.map(flowerKey).join(',')}`;
-		sceneKeyByArray.set(flowers, { sp, ribbon: bow, dk: dk.body, key });
+		key = `${sp}|${bow}|${dk.body}|${flowers.map(flowerKey).join(',')}${gsp === sp ? '' : `~g${gsp}`}`;
+		sceneKeyByArray.set(flowers, { sp, gsp, ribbon: bow, dk: dk.body, key });
 	}
 	let scene = sceneCache.get(key);
 	if (!scene) {
-		scene = buildScene3(flowers, sp, bow, bodyDress(dk.clean));
+		scene = buildScene3(flowers, sp, bow, bodyDress(dk.clean), gsp);
 		if (sceneCache.size > 16) sceneCache.clear();
 		sceneCache.set(key, scene);
 	}
@@ -363,7 +378,7 @@ function decosFor(scene: Scene3, sceneKey: string, sp: number, dress?: Dress): D
 	const key = `${sceneKey}#${dk.deco}`;
 	let hit = decoCache.get(key);
 	if (!hit) {
-		hit = buildDecos(scene, dk.clean.deco, sp);
+		hit = buildDecos(scene, dk.clean.deco, sp, dk.clean.art);
 		if (decoCache.size > 12) decoCache.clear();
 		decoCache.set(key, hit);
 	}
@@ -550,6 +565,14 @@ function drawStars(grid: Grid, depths: Float32Array, cols: number, rows: number,
 	}
 }
 
+/**
+ * Depth bias for crawlers. They sit on a stem in the middle of the bunch, where
+ * leaves and neighbouring blooms are ~0.3 nearer the camera than the stem, so
+ * the plain z-test hid them completely. This lifts them over foliage close in
+ * front while anything clearly nearer (a head right at the camera) still wins.
+ */
+const CRAWL_BIAS = 0.55;
+
 function drawCritters(
 	grid: Grid,
 	depths: Float32Array,
@@ -573,12 +596,14 @@ function drawCritters(
 	let crawlers = 0;
 	let flyers = 0;
 	for (let i = 0; i < critters.length; i++) {
-		const id = critters[i].id;
-		if (id === 'ladybug') {
+		const cp = critters[i];
+		if (cp.id === 'custom' && !cp.custom) continue;
+		const tr = critterTraits(cp);
+		if (tr.motion === 'crawl') {
 			if (!stems.length) continue;
 			const curve = stems[(crawlers * 3 + 1) % stems.length];
 			crawlers += 1;
-			const crawl = animate ? crawlAlong(crawlers, t) : { along: 0.62, sitting: true };
+			const crawl = animate ? crawlAlong(crawlers, t, tr.crawl) : { along: 0.62, sitting: true };
 			const along = 0.35 + crawl.along * 0.55;
 			const c = bez(curve, along);
 			const tg = bezTangent(curve, along);
@@ -598,21 +623,21 @@ function drawCritters(
 			const pr = project(r.x, r.y, r.z, cam);
 			if (!pr) continue;
 			const light = depthLight(pr.depth) * (0.65 + 0.35 * intro);
-			const frame = critterFrames(id)[flapFrame(id, t, i, crawl.sitting || !animate)];
+			const frame = critterFrames(cp)[flapFrame(cp, t, i, crawl.sitting || !animate)];
 			for (const g of frame) {
 				const col = shadeHex(g.color, light);
 				for (let sx = 0; sx < CS; sx++)
 					for (let sy = 0; sy < CS; sy++)
-						plot(grid, depths, cols, rows, pr.cx + g.dx * CS + sx, pr.cy + g.dy * CS + sy, pr.depth + 0.04, g.ch, col, 'critter');
+						plot(grid, depths, cols, rows, pr.cx + g.dx * CS + sx, pr.cy + g.dy * CS + sy, pr.depth + CRAWL_BIAS, g.ch, col, 'critter');
 			}
 			continue;
 		}
-		const kind = id === 'butterfly' ? 'butterfly' : 'bee';
+		const fp = tr.fly!;
 		const fi = flyers;
 		flyers += 1;
 		const S = 0.72;
 		const pose = (tt: number) => {
-			const p = flyerPose(kind, fi, tt);
+			const p = flyerPose(fp, fi, tt);
 			return { x: p.x * S, y: p.y * 1.05, z: p.z * S };
 		};
 		const pos = pose(t);
@@ -623,8 +648,8 @@ function drawCritters(
 			z: start.z + (a.z - start.z) * fly,
 		});
 		if (animate && fly > 0.12) {
-			const trailN = kind === 'bee' ? 7 : 5;
-			const trailColor = kind === 'bee' ? '#e8d48a' : '#d8b8ff';
+			const trailN = fp.trail;
+			const trailColor = fp.trailColor;
 			for (let k = trailN; k >= 1; k--) {
 				const q = lerp(pose(t - k * 0.05));
 				const tr = project(q.x, q.y, q.z, cam);
@@ -637,9 +662,19 @@ function drawCritters(
 		const pr = project(q.x, q.y, q.z, cam);
 		if (!pr) continue;
 		const light = depthLight(pr.depth);
-		const frame = critterFrames(id)[animate ? flapFrame(id, t, i) : 0];
+		const frame = critterFrames(cp)[animate ? flapFrame(cp, t, i) : 0];
+		// Glowing friends pulse (steady when motion is off): brighter body plus a faint halo.
+		const glow = tr.glow ? glowLevel(t, i, animate) : -1;
+		const lit = glow >= 0 ? 0.55 + 0.75 * glow : 1;
+		if (glow > 0.3) {
+			const hc = shadeHex(GLOW_HALO_COLOR, light * (0.2 + 0.45 * glow));
+			for (const h of GLOW_HALO)
+				for (let sx = 0; sx < CS; sx++)
+					for (let sy = 0; sy < CS; sy++)
+						plot(grid, depths, cols, rows, pr.cx + h.dx * CS + sx, pr.cy + h.dy * CS + sy, pr.depth + 0.01, h.ch, hc, 'critter');
+		}
 		for (const g of frame) {
-			const col = shadeHex(g.color, light);
+			const col = shadeHex(g.color, light * lit);
 			for (let sx = 0; sx < CS; sx++)
 				for (let sy = 0; sy < CS; sy++)
 					plot(grid, depths, cols, rows, pr.cx + g.dx * CS + sx, pr.cy + g.dy * CS + sy, pr.depth + 0.05, g.ch, col, 'critter');
@@ -653,8 +688,9 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const cols = opts.cols ?? COLS;
 	const rows = opts.rows ?? ROWS;
 	const flowers = opts.flowers;
-	const sp = opts.fill && opts.fill < 0.1 ? opts.fill : densityFor(cols) * (opts.focus ? 0.46 : 1);
-	const { scene, key } = sceneFor(flowers, sp, ribbonOf(opts.ribbon), opts.dress);
+	const baseSp = densityFor(cols) * (opts.focus ? 0.46 : 1);
+	const sp = opts.fill && opts.fill < 0.1 ? opts.fill : baseSp;
+	const { scene, key } = sceneFor(flowers, sp, ribbonOf(opts.ribbon), opts.dress, greenSpacing(sp, baseSp, opts.zoom ?? 1));
 	const decos = decosFor(scene, key, sp, opts.dress);
 	const plan = planBloom(flowers);
 	const total = totalTicksFor(flowers);
@@ -666,7 +702,8 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	const critters = opts.critters ?? [];
 	const critterIntro = clamp01(opts.critterIntro ?? (critters.length ? 1 : 0));
 
-	const camKey = `${key}|${cols}x${rows}|${critters.length ? 1 : 0}|${opts.focus ? 'f' : ''}`;
+	// The camera ignores the zoom-only green density, so it does not nudge at a step.
+	const camKey = `${key.split('~g')[0]}|${cols}x${rows}|${critters.length ? 1 : 0}|${opts.focus ? 'f' : ''}`;
 	let cam = camCache.get(camKey);
 	const gridKey = `${cols}x${rows}|${opts.focus ? 'f' : ''}`;
 	if (opts.holdCamera && heldCams.has(gridKey)) cam = heldCams.get(gridKey)!;
@@ -693,8 +730,8 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 	// Zoom about the grid centre, or about a world height (`zoomAt`) brought to the centre.
 	const zpx = opts.zoomAt !== undefined ? cam.originX : cols / 2;
 	const zpy = opts.zoomAt !== undefined ? cam.originY - opts.zoomAt * (CAM_FOCAL / cam.camZ) * cam.scale * cam.aspect : rows / 2;
-	const ox = cols / 2 + (cam.originX - zpx) * zoom;
-	const oy = rows / 2 + (cam.originY - zpy) * zoom;
+	const ox = cols / 2 + (cam.originX - zpx) * zoom + (opts.pan?.x ?? 0);
+	const oy = rows / 2 + (cam.originY - zpy) * zoom + (opts.pan?.y ?? 0);
 	// Optional camera tilt (preview only): rotate about the heads' mid height.
 	const pitch = opts.pitch ?? 0;
 	const pitchOn = pitch !== 0;
@@ -1260,17 +1297,29 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			wz += swayZ[si];
 		}
 		const vx = wx * cy + wz * sy;
-		const vz = -wx * sy + wz * cy;
+		let vz = -wx * sy + wz * cy;
+		let wy = f.base.y;
+		if (pitchOn) {
+			const dy = wy - pivotY;
+			wy = pivotY + dy * cpz - vz * spz;
+			vz = dy * spz + vz * cpz;
+		}
 		const persp = CAM_FOCAL / Math.max(0.55, camZ - vz);
-		return { cx: ox + vx * persp * scale, cy: oy - f.base.y * persp * sAsp, depth: vz };
+		return { cx: ox + vx * persp * scale, cy: oy - wy * persp * sAsp, depth: vz };
 	});
 
 	const decoHeads = decos.groups.map((grp) => {
 		const o = grp.origin;
 		const vx = o.x * cy + o.z * sy;
-		const vz = -o.x * sy + o.z * cy;
+		let vz = -o.x * sy + o.z * cy;
+		let wy = o.y;
+		if (pitchOn) {
+			const dy = wy - pivotY;
+			wy = pivotY + dy * cpz - vz * spz;
+			vz = dy * spz + vz * cpz;
+		}
 		const persp = CAM_FOCAL / Math.max(0.55, camZ - vz);
-		return { cx: ox + vx * persp * scale, cy: oy - o.y * persp * sAsp, depth: vz };
+		return { cx: ox + vx * persp * scale, cy: oy - wy * persp * sAsp, depth: vz };
 	});
 
 	return {

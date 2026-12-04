@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { hexHsl, hslHex } from '../lib/backdrop';
 	import { cleanHex } from '../lib/hexInput';
 
@@ -188,7 +189,7 @@
 				<span class="sr">System colour picker</span>
 				<input type="color" value="#{cur}" oninput={fromNative} />
 			</label>
-			<button type="button" class="ok" onclick={close} aria-label="Done">✓</button>
+			<button type="button" class="ok" onclick={close} aria-label="Done"><Icon name="check" /></button>
 		</div>
 		<label class="sl">
 			<span>Hue</span>
@@ -208,8 +209,8 @@
 <style>
 	.cp {
 		position: relative;
-		width: 1.2rem;
-		height: 1.2rem;
+		width: var(--cp-size, 1.2rem);
+		height: var(--cp-size, 1.2rem);
 		padding: 0;
 		border: 2px solid var(--s-ink, #222);
 		border-radius: 50%;

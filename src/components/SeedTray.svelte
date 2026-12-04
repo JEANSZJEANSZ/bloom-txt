@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { FLOWERS } from '../lib/flowers';
 	import { petalOf } from '../lib/palette';
 	import { CUSTOM_BASE, nearestColorId, type CustomFlower } from '../lib/customFlower';
@@ -90,10 +91,10 @@
 </script>
 
 <div class="tray" class:full>
-	<button type="button" class="arrow l" onclick={() => nudge(-1)} aria-label="Scroll seeds left">←</button>
+	<button type="button" class="arrow l" onclick={() => nudge(-1)} aria-label="Scroll seeds left"><Icon name="chevron-left" /></button>
 	<div class="track" bind:this={track} onwheel={wheel} role="group" aria-label="Seed packets: tap to add, drag or fling onto the bouquet">
 		<button type="button" class="packet draw" onclick={ondraw} title="Draw your own flower (P)">
-			<span class="num">✎</span>
+			<span class="num"><Icon name="pencil" size={18} /></span>
 			<span class="big">Draw<br /><em>your own</em></span>
 			<span class="sub">sketch → 3D</span>
 		</button>
@@ -127,7 +128,7 @@
 						onclick={(e) => {
 							e.stopPropagation();
 							onforget(i);
-						}}>×</button
+						}}><Icon name="trash" size={14} /></button
 					>
 				{/if}
 			</div>
@@ -155,7 +156,7 @@
 			</div>
 		{/each}
 	</div>
-	<button type="button" class="arrow r" onclick={() => nudge(1)} aria-label="Scroll seeds right">→</button>
+	<button type="button" class="arrow r" onclick={() => nudge(1)} aria-label="Scroll seeds right"><Icon name="chevron-right" /></button>
 </div>
 
 <style>

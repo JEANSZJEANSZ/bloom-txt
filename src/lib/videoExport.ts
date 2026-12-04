@@ -18,6 +18,7 @@ import { renderBouquet as render3d } from './render';
 import { renderBouquet as renderRetro } from './renderRetro';
 import { AUTO_YAW_SPEED, gridForDetail } from './motion';
 import { DEFAULT_DETAIL, styleOf } from './look';
+import { ICONS, type IconName } from './icons';
 import { OCCASION_BY_ID } from './occasions';
 import { paintOf, petalOf } from './palette';
 import { envelopeArt } from './envelopeArt';
@@ -150,6 +151,31 @@ const PAPER = '#f1e9dc';
 const INK = '#14110f';
 const ORANGE = '#ff5b2e';
 const ACID = '#d7ff3d';
+
+const iconPaths = new Map<IconName, { p: Path2D; fill: boolean }[]>();
+/** Draw a UI icon (see icons.ts) centred on (x, y), `size` px square, in `color`. No-op where Path2D is missing (node tests). */
+export function drawIcon(ctx: CanvasRenderingContext2D, name: IconName, x: number, y: number, size: number, color: string) {
+	if (typeof Path2D === 'undefined') return;
+	let shapes = iconPaths.get(name);
+	if (!shapes) {
+		shapes = ICONS[name].map((s) => (typeof s === 'string' ? { p: new Path2D(s), fill: false } : { p: new Path2D(s.d), fill: true }));
+		iconPaths.set(name, shapes);
+	}
+	const k = size / 16;
+	ctx.save();
+	ctx.translate(x - size / 2, y - size / 2);
+	ctx.scale(k, k);
+	ctx.strokeStyle = color;
+	ctx.fillStyle = color;
+	ctx.lineWidth = 1.5;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	for (const s of shapes) {
+		if (s.fill) ctx.fill(s.p);
+		ctx.stroke(s.p);
+	}
+	ctx.restore();
+}
 const BAR_H = 52;
 const SIDE = 16;
 
@@ -652,13 +678,13 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		text(label, stageX + 3 + 11.2 + 7 + 8, stageY + 3 + BAR / 2, `400 10.88px ${MONO}`, th ? th.fgSoft : ACID, 'left', 0.14, 10.88);
 		ctx.restore();
 		const bx0 = stageX + stageW - 3 - 6.4 - btnsW;
-		['❚❚', '−', '+', '⟲'].forEach((g, i) => {
+		(['pause', 'minus', 'plus', 'rotate-ccw'] as IconName[]).forEach((g, i) => {
 			const bx = bx0 + i * (btnW + 4);
 			const by = stageY + 3 + (BAR - 27.2) / 2;
 			ctx.strokeStyle = th ? th.glassLine : 'rgba(241,233,220,0.35)';
 			ctx.lineWidth = 1.5;
 			ctx.strokeRect(bx + 0.75, by + 0.75, btnW - 1.5, 27.2 - 1.5);
-			text(g, bx + btnW / 2, by + 13.6, `400 12.48px ${MONO}`, th ? th.fg : PAPER, 'center');
+			drawIcon(ctx, g, bx + btnW / 2, by + 13.6, 14, th ? th.fg : PAPER);
 		});
 		// the bouquet
 		const a = stageShownT < 0 ? 0 : clamp01((sceneT - stageShownT) / 0.35);
@@ -717,7 +743,7 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.strokeStyle = TH.cardInk;
 		ctx.strokeRect(-15, -15, 30, 30);
 		ctx.setLineDash([]);
-		text('✿', 0, 1, `400 16px ${MONO}`, INK, 'center');
+		drawIcon(ctx, 'flower', 0, 0, 18, INK);
 		ctx.restore();
 		// Dear …
 		if (dearT >= 0) {
@@ -777,10 +803,13 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		text(inc, ix + 16.8, incomingY + 8.5, `400 11.52px ${MONO}`, ACID, 'left', 0.2, 11.52);
 		text(titleFull, VW / 2, gTitleY + gTitleH / 2, `italic 500 ${gateTitleSize}px ${SERIF}`, PAPER, 'center', -0.035, gateTitleSize);
 		// "Break the seal" button, pressed
-		const cta = '✿ BREAK THE SEAL';
+		const cta = 'BREAK THE SEAL';
+		const ctaIc = 16;
+		const ctaGap = 7;
 		ctx.font = `600 14.72px ${MONO}`;
 		spacing(ctx, 0.08, 14.72);
-		const cw = ctx.measureText(cta).width + 41.6 + 6;
+		const ctaTw = ctx.measureText(cta).width;
+		const cw = ctaTw + ctaIc + ctaGap + 41.6 + 6;
 		spacing(ctx, 0, 14.72);
 		const cx = (VW - cw) / 2 + 3;
 		const cy = ctaY + 3;
@@ -791,7 +820,9 @@ export function recordGiftVideo(gift: Gift, o: { light?: boolean; mime: string; 
 		ctx.strokeStyle = INK;
 		ctx.lineWidth = 3;
 		ctx.strokeRect(cx + 1.5, cy + 1.5, cw - 3, ctaH - 3);
-		text(cta, cx + cw / 2, cy + ctaH / 2, `600 14.72px ${MONO}`, INK, 'center', 0.08, 14.72);
+		const ctaX0 = cx + (cw - (ctaTw + ctaIc + ctaGap)) / 2;
+		drawIcon(ctx, 'flower', ctaX0 + ctaIc / 2, cy + ctaH / 2, ctaIc, INK);
+		text(cta, ctaX0 + ctaIc + ctaGap, cy + ctaH / 2, `600 14.72px ${MONO}`, INK, 'left', 0.08, 14.72);
 		const hint = fromName ? `FROM ${fromName} · TAP THE SEAL OR PRESS SPACE` : 'TAP THE SEAL OR PRESS SPACE';
 		ctx.save();
 		ctx.beginPath();

@@ -1,5 +1,6 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 import { isCritterId } from './critters';
+import { cleanFriend, decodeFriend, encodeFriend, friendKey, MAX_FRIENDS, type CustomCritter } from './customCritter';
 import { isFlowerId } from './flowers';
 import { COLOR_ORDER } from './palette';
 import { clampDetail, DEFAULT_DETAIL } from './look';
@@ -7,7 +8,7 @@ import { decodeMusic, encodeMusic } from './music';
 import { DEFAULT_RIBBON, isRibbonId, ribbonOf } from './ribbon';
 import { decodeDress, encodeDress } from './dress';
 import { CUSTOM_BASE, customKey, decodeCustom, encodeCustom, isHex6, MAX_CUSTOM_FLOWERS, type CustomFlower } from './customFlower';
-import type { ColorId, CritterId, FlowerTransform, FlowerTuple, Gift, GiftPayload, OccasionId, Placement } from './types';
+import type { ColorId, CritterPlacement, FlowerTransform, FlowerTuple, Gift, GiftPayload, OccasionId, Placement } from './types';
 import { LIMITS } from './types';
 import { qFromInts, qToInts } from './rot3';
 
@@ -72,10 +73,26 @@ export function transformFrom(rest: unknown[]): FlowerTransform | undefined {
 }
 
 export function toPayload(gift: Gift): GiftPayload {
-	const critters = (gift.critters ?? [])
-		.slice(0, LIMITS.critters)
-		.map((c) => c.id)
-		.filter((id): id is CritterId => isCritterId(id));
+	// Critters: presets by id; hand-drawn friends pooled (deduplicated) into `cd` as "~N".
+	const friends: CustomCritter[] = [];
+	const friendKeys: string[] = [];
+	const critters: string[] = [];
+	for (const c of (gift.critters ?? []).slice(0, LIMITS.critters)) {
+		if (isCritterId(c.id)) critters.push(c.id);
+		else if (c.id === 'custom') {
+			const clean = cleanFriend(c.custom);
+			if (!clean) continue;
+			const k = friendKey(clean);
+			let ix = friendKeys.indexOf(k);
+			if (ix < 0) {
+				if (friends.length >= MAX_FRIENDS) continue;
+				ix = friends.length;
+				friends.push(clean);
+				friendKeys.push(k);
+			}
+			critters.push(`~${ix}`);
+		}
+	}
 	const payload: GiftPayload = {
 		v: 1,
 		f: [],
@@ -108,6 +125,7 @@ export function toPayload(gift: Gift): GiftPayload {
 	}
 	if (pool.length) payload.cf = pool.map(encodeCustom);
 	if (critters.length) payload.c = critters;
+	if (friends.length) payload.cd = friends.map((f) => encodeFriend(f)!);
 	if (gift.style === 'retro') payload.r = 'retro';
 	const detail = clampDetail(gift.detail, DEFAULT_DETAIL);
 	if (detail !== DEFAULT_DETAIL) payload.d = detail;
@@ -142,10 +160,15 @@ export function fromPayload(p: GiftPayload): Gift {
 		}
 	}
 
-	const critters = (p.c ?? [])
-		.slice(0, LIMITS.critters)
-		.filter((id): id is CritterId => isCritterId(id))
-		.map((id) => ({ id }));
+	const friends = (Array.isArray(p.cd) ? p.cd : []).slice(0, MAX_FRIENDS).map(decodeFriend);
+	const critters: CritterPlacement[] = [];
+	for (const id of (Array.isArray(p.c) ? p.c : []).slice(0, LIMITS.critters)) {
+		if (isCritterId(id)) critters.push({ id });
+		else if (typeof id === 'string' && /^~\d+$/.test(id)) {
+			const custom = friends[Number(id.slice(1))];
+			if (custom) critters.push({ id: 'custom', custom });
+		}
+	}
 
 	const gift: Gift = {
 		v: 1,

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	const art = [
 		'      .--.      ',
 		'   .-(    )-.   ',
@@ -15,7 +16,7 @@
 	<pre class="art" aria-hidden="true">{art}</pre>
 	<h1 id="exp-title">This short link has <em>expired</em></h1>
 	<p class="lede">Short links last a year. Ask the sender for the <b>long link</b>: it never expires and opens the very same bouquet.</p>
-	<a class="cta" href="/">Make a bouquet of your own →</a>
+	<a class="cta" href="/">Make a bouquet of your own <Icon name="arrow-right" /></a>
 </section>
 
 <style>

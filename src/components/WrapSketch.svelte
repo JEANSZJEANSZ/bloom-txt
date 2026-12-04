@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import type { Dress } from '../lib/dress';
 	import { drawGridFast, measureGrid, stageBg, waitForFonts } from '../lib/draw';
@@ -261,7 +262,7 @@
 		<header>
 			<p class="kicker">Sketchbook · one tile, repeated all over the wrap</p>
 			<h2 id="paper-title">Draw my <em>paper</em></h2>
-			<button type="button" class="x" onclick={onclose} aria-label="Close">×</button>
+			<button type="button" class="x" onclick={onclose} aria-label="Close"><Icon name="close" /></button>
 		</header>
 		<div class="cols">
 			<div class="pad-col">
@@ -298,20 +299,22 @@
 				</div>
 				<div class="repeat" aria-hidden="true"><canvas bind:this={tiled}></canvas><span class="tag">repeat</span></div>
 				<fieldset>
-					<legend>Ink <span class="sub">· tap to paint, ⌫ cell = paper</span></legend>
+					<legend>Ink <span class="sub">· tap to paint, <Icon name="eraser" size={13} /> cell = paper, the wheel recolours the selected ink</span></legend>
 					<div class="chips inks">
-						<button type="button" class="paper-brush" class:on={brush === 0} style:--c="#{tile.bg}" aria-label="Paper (eraser)" title="Paper / eraser" onclick={() => (brush = 0)}>⌫</button>
+						<button type="button" class="paper-brush" class:on={brush === 0} style:--c="#{tile.bg}" aria-label="Paper (eraser)" title="Paper / eraser" onclick={() => (brush = 0)}><Icon name="eraser" size={14} /></button>
 						{#each tile.ink as c, i (i)}
 							<span class="ink">
 								<button type="button" class:on={brush === i + 1} style:--c="#{c}" aria-label="Ink {i + 1} #{c}" onclick={() => (brush = i + 1)}></button>
-								<ColorPick value={c} seed={c} size="sm" label="Change ink {i + 1}" onchange={(h) => setInk(i + 1, h)} />
 								{#if tile.ink.length > 1}
-									<button type="button" class="drop" aria-label="Remove ink {i + 1}" onclick={() => dropInk(i + 1)}>×</button>
+									<button type="button" class="drop" aria-label="Remove ink {i + 1}" onclick={() => dropInk(i + 1)}><Icon name="close" size={12} /></button>
 								{/if}
 							</span>
 						{/each}
 						{#if tile.ink.length < MAX_TILE_INKS}
-							<button type="button" class="add-ink" aria-label="Add an ink" onclick={addInk}>+</button>
+							<button type="button" class="add-ink" aria-label="Add an ink" onclick={addInk}><Icon name="plus" size={14} /></button>
+						{/if}
+						{#if brush > 0}
+							<ColorPick value={tile.ink[brush - 1]} seed={tile.ink[brush - 1]} label="Change ink {brush}" onchange={(h) => setInk(brush, h)} />
 						{/if}
 					</div>
 				</fieldset>
@@ -327,11 +330,11 @@
 				<fieldset>
 					<legend>Painting</legend>
 					<div class="seg">
-						<button type="button" class:on={mirror} onclick={() => (mirror = !mirror)}>Mirror ↔ {mirror ? 'on' : 'off'}</button>
+						<button type="button" class:on={mirror} onclick={() => (mirror = !mirror)}>Mirror <Icon name="swap" size={14} /> {mirror ? 'on' : 'off'}</button>
 						<button type="button" class:on={!!tile.off} onclick={() => (tile = { ...tile, off: !tile.off })}>Half-drop {tile.off ? 'on' : 'off'}</button>
 					</div>
 				</fieldset>
-				<button type="button" class="add" onclick={save}>Wrap it →</button>
+				<button type="button" class="add" onclick={save}>Wrap it <Icon name="arrow-right" /></button>
 			</div>
 		</div>
 	</div>
@@ -501,6 +504,7 @@
 		opacity: 0.6;
 	}
 	.chips {
+		--cp-size: 1.9rem;
 		display: flex;
 		gap: 0.35rem;
 		flex-wrap: wrap;

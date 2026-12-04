@@ -4,6 +4,8 @@
  * of a YouTube video played through the official IFrame Player (ytPlayer.ts).
  */
 
+import type { IconName } from './icons';
+
 export type TuneId = 'musicbox' | 'piano' | 'lofi' | 'stars' | 'guitar';
 
 /** A clip of a YouTube video, looped from `start` to `end` (seconds). */
@@ -102,17 +104,19 @@ export type TuneInfo = {
 	blurb: string;
 	/** A tiny glyph for chips and the player. */
 	glyph: string;
+	/** Drawn icon for the glyph (UI renders this when set). */
+	icon?: IconName;
 	/** Seconds in one seamless loop cycle (see render-music.py). */
 	cycle: number;
 	bpm: number;
 };
 
 export const TUNES: Record<TuneId, TuneInfo> = {
-	musicbox: { name: 'Music box', blurb: 'A little waltz from a keepsake box.', glyph: '♫', cycle: 34.28571, bpm: 84 },
-	piano: { name: 'Soft piano', blurb: 'Slow arpeggios, late at night.', glyph: '♩', cycle: 53.33333, bpm: 72 },
-	guitar: { name: 'Porch guitar', blurb: 'Fingerpicked, warm, unhurried.', glyph: '♪', cycle: 41.73913, bpm: 92 },
-	lofi: { name: 'Lo-fi night', blurb: 'Rhodes, brushed drums, vinyl dust.', glyph: '♬', cycle: 50.52632, bpm: 76 },
-	stars: { name: 'Starlight', blurb: 'Pads and tiny bells, like a sky.', glyph: '✦', cycle: 58.18182, bpm: 66 },
+	musicbox: { name: 'Music box', blurb: 'A little waltz from a keepsake box.', glyph: '♫', icon: 'notes', cycle: 34.28571, bpm: 84 },
+	piano: { name: 'Soft piano', blurb: 'Slow arpeggios, late at night.', glyph: '♩', icon: 'note', cycle: 53.33333, bpm: 72 },
+	guitar: { name: 'Porch guitar', blurb: 'Fingerpicked, warm, unhurried.', glyph: '♪', icon: 'note', cycle: 41.73913, bpm: 92 },
+	lofi: { name: 'Lo-fi night', blurb: 'Rhodes, brushed drums, vinyl dust.', glyph: '♬', icon: 'notes', cycle: 50.52632, bpm: 76 },
+	stars: { name: 'Starlight', blurb: 'Pads and tiny bells, like a sky.', glyph: '✦', icon: 'sparkle', cycle: 58.18182, bpm: 66 },
 };
 
 /** Played instead when a YouTube clip can't play (removed, embedding off). */

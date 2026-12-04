@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onMount } from 'svelte';
 	import { DEFAULT_FLOWERS } from '../lib/defaults';
 	import { drawGridFast, measureGrid, stageBg, waitForFonts } from '../lib/draw';
@@ -130,7 +131,7 @@
 				{/each}
 			</ol>
 			<div class="actions">
-				<button type="button" class="cta" onclick={compose}>✎ Compose a bouquet <i aria-hidden="true">→</i></button>
+				<button type="button" class="cta" onclick={compose}><Icon name="pencil" /> Compose a bouquet <i aria-hidden="true"><Icon name="arrow-right" /></i></button>
 				<span class="free">free · no account · no server</span>
 			</div>
 		</div>
@@ -145,12 +146,12 @@
 			<div class="packets" aria-hidden="true">
 				<span class="pk" style:--c="#ff5b2e"><i>@</i>Poppy</span>
 				<span class="pk" style:--c="#b46bff"><i>%</i>Lavender</span>
-				<span class="pk mine"><i>✎</i>Mine</span>
+				<span class="pk mine"><i><Icon name="pencil" size={12} /></i>Mine</span>
 			</div>
 		</div>
 	</div>
 	<button type="button" class="scroll" onclick={compose} aria-label="Scroll to the studio">
-		<span aria-hidden="true">↓ studio</span>
+		<span aria-hidden="true"><Icon name="download" size={12} /> studio</span>
 	</button>
 </section>
 

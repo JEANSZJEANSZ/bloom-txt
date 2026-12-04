@@ -1,17 +1,19 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy } from 'svelte';
 	import type { SongHandle } from '../lib/music';
+	import type { IconName } from '../lib/icons';
 
 	let {
 		name,
-		glyph = '♪',
+		icon = 'note',
 		song,
 		muted = $bindable(false),
 		failed = false,
 		ontoggle,
 	}: {
 		name: string;
-		glyph?: string;
+		icon?: IconName;
 		song: SongHandle | null;
 		muted?: boolean;
 		failed?: boolean;
@@ -55,10 +57,10 @@
 	aria-label={failed ? `${name} could not load` : muted ? `Play ${name}` : `Mute ${name}`}
 	title={failed ? 'The song could not load' : muted ? 'Sound on' : 'Sound off'}
 >
-	<span class="g" aria-hidden="true">{glyph}</span>
+	<span class="g" aria-hidden="true"><Icon name={icon} size={14} /></span>
 	<span class="wave" aria-hidden="true">{failed ? '×'.repeat(N) : wave}</span>
 	<span class="name">{name}</span>
-	<span class="st" aria-hidden="true">{muted ? '▶' : '❚❚'}</span>
+	<span class="st" aria-hidden="true"><Icon name={muted ? 'play' : 'pause'} size={12} /></span>
 </button>
 
 <style>

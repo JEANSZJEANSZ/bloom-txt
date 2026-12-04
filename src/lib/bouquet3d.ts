@@ -202,6 +202,15 @@ export function frameFor(t: V3): { a: V3; b: V3 } {
 	};
 }
 
+/**
+ * Points around a stalk's ring at fine spacing: enough that the ring's front
+ * face is sampled as densely as its length, so a magnified stalk is a solid
+ * column and not two edge lines.
+ */
+export function ringFor(radius: number, gsp: number): number {
+	return Math.max(5, Math.min(16, Math.ceil((TAU * radius) / (gsp * 1.8))));
+}
+
 export function tube(
 	g: GroupBuilder,
 	curve: (t: number) => V3,
@@ -359,7 +368,12 @@ export function densityFor(cols: number): number {
 	return Math.round(Math.max(0.0095, Math.min(0.03, 2.6 / Math.max(40, cols))) * 1e4) / 1e4;
 }
 
-export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress0?: Dress): Scene3 {
+/**
+ * `gsp` is the point spacing for the thin green parts (stems, leaves, calyx).
+ * It defaults to `sp`; the renderer passes a smaller value when zoomed in so
+ * stalks and blades stay continuous instead of breaking into dotted lines.
+ */
+export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId = DEFAULT_RIBBON, dress0?: Dress, gsp: number = sp): Scene3 {
 	const dress = cleanDress(dress0) ?? {};
 	const seed = seedFromFlowers(flowers);
 	const rng = mulberry32(seed);
@@ -485,13 +499,13 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			(t) => bezTangent(curve, t),
 			len,
 			(t) => 0.024 * (1 - 0.5 * t),
-			sp,
-			sp < 0.013 ? 6 : 5,
+			gsp < sp ? gsp : sp,
+			gsp < sp ? ringFor(0.024, gsp) : sp < 0.013 ? 6 : 5,
 			(t) => (t < 0.15 ? STEM_DARK : t > 0.7 ? STEM_TOP : STEM_MID),
 		);
 		groups.push(g.done(KIND_STEM, i, curve.p0, 1));
 		const cg = new GroupBuilder();
-		calyx(cg, base, X, Y, Z, size, sp, LEAF_DARK, STEM_MID);
+		calyx(cg, base, X, Y, Z, size, gsp, LEAF_DARK, STEM_MID);
 		groups.push(cg.done(KIND_STEM, i, base, 1));
 
 		// A leaf low on some stems, fanning out of the bunch.
@@ -500,7 +514,7 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 			const o = bez(curve, at);
 			const dirAng = Math.atan2(ux, uz) + (rng() - 0.5) * 0.8;
 			const lg = new GroupBuilder();
-			blade(lg, o, dirAng, (0.3 + rng() * 0.12) * leafScale, 0.04, 0.45, 1.5, (rng() - 0.5) * 1.2, sp, LEAF_DARK, LEAF_LIGHT);
+			blade(lg, o, dirAng, (0.3 + rng() * 0.12) * leafScale, 0.04, 0.45, 1.5, (rng() - 0.5) * 1.2, gsp, LEAF_DARK, LEAF_LIGHT);
 			groups.push(lg.done(KIND_LEAF, i, o, at));
 		}
 	}
@@ -514,7 +528,7 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		};
 		stems.push(curve);
 		const g = new GroupBuilder();
-		tube(g, (t) => bez(curve, t), (t) => bezTangent(curve, t), 0.95, () => 0.017, sp, 5, () => STEM_MID);
+		tube(g, (t) => bez(curve, t), (t) => bezTangent(curve, t), 0.95, () => 0.017, gsp, gsp < sp ? ringFor(0.017, gsp) : 5, () => STEM_MID);
 		groups.push(g.done(KIND_STEM, 0, curve.p0));
 	}
 
@@ -524,7 +538,7 @@ export function buildScene3(flowers: Placement[], sp: number, ribbon: RibbonId =
 		const ang = (i / baseLeaves) * TAU + rng() * 0.4;
 		const o = { x: Math.sin(ang) * 0.03, y: tie.y + 0.04 + rng() * 0.08, z: Math.cos(ang) * 0.03 };
 		const lg = new GroupBuilder();
-		blade(lg, o, ang, (0.4 + rng() * 0.18) * leafScale, 0.05 * Math.max(0.8, leafScale), 0.35 + rng() * 0.25, 1.55 + rng() * 0.4, (rng() - 0.5) * 1.4, sp, LEAF_DARK, LEAF_LIGHT);
+		blade(lg, o, ang, (0.4 + rng() * 0.18) * leafScale, 0.05 * Math.max(0.8, leafScale), 0.35 + rng() * 0.25, 1.55 + rng() * 0.4, (rng() - 0.5) * 1.4, gsp, LEAF_DARK, LEAF_LIGHT);
 		groups.push(lg.done(KIND_LEAF, -1, o, 0));
 	}
 
@@ -716,11 +730,27 @@ export const SID_DRAWN_BOW = 1900;
  * arch out in front of the knot can't swallow it.
  */
 export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: boolean }, tie: V3, R: number, sp: number): Group | null {
+	const grp = drawnPuffGroup(d, { x: 0, y: tie.y, z: R + 0.03 }, BOW_W, sp, tie);
+	if (!grp) return null;
+	grp.kind = KIND_RIBBON;
+	grp.stem = -3;
+	grp.sid = SID_DRAWN_BOW;
+	grp.front = 0.35;
+	return grp;
+}
+
+/**
+ * The puffy-pillow builder behind drawn bows and drawn decorations: the pad
+ * (±1) is mapped to ±`size` world units around `pos`, facing +z. The group's
+ * unfurl origin defaults to `pos`.
+ */
+export function drawnPuffGroup(d: { strokes: number[][]; ink: string[]; mirror: boolean }, pos: V3, size: number, sp: number, origin: V3 = pos): Group | null {
 	const n = d.strokes.length;
 	if (!n) return null;
 	const strokes = d.mirror ? [...d.strokes, ...d.strokes.map((st) => st.map((v, i) => (i % 2 ? v : PAD_MAX - v)))] : d.strokes;
 	const mk = sketchMask(0, strokes);
-	const W = BOW_W;
+	const W = size;
+	const k = size / BOW_W;
 	const G = Math.max(24, Math.min(120, Math.ceil((2 * W) / (sp * 0.95))));
 	const step = 2 / G;
 	const N = G + 1;
@@ -750,8 +780,8 @@ export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: b
 	let dmax = 0;
 	for (let k = 0; k < N * N; k++) if (dist[k] > dmax) dmax = dist[k];
 	// Cushion profile: rises over the outer band, flat-ish on top.
-	const band = Math.max(1.5, Math.min(dmax, 0.09 / (step * W)));
-	const thick = Math.min(0.055, band * step * W * 0.9);
+	const band = Math.max(1.5, Math.min(dmax, 0.09 * k / (step * W)));
+	const thick = Math.min(0.055 * k, band * step * W * 0.9);
 	const hgt = new Float32Array(N * N);
 	for (let k = 0; k < N * N; k++) {
 		if (!val[k]) continue;
@@ -761,7 +791,7 @@ export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: b
 	}
 	const H = (i: number, j: number) => (i < 0 || j < 0 || i >= N || j >= N ? 0 : hgt[j * N + i]);
 	const inkRgb = d.ink.map(hexToInt);
-	const z0 = R + 0.03;
+	const z0 = pos.z;
 	const g = new GroupBuilder();
 	const h2 = 2 * step * W;
 	for (let j = 0; j < N; j++) {
@@ -769,8 +799,8 @@ export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: b
 			const k = j * N + i;
 			const v = val[k];
 			if (!v) continue;
-			const x = (-1 + i * step) * W;
-			const y = tie.y - (-1 + j * step) * W;
+			const x = pos.x + (-1 + i * step) * W;
+			const y = pos.y - (-1 + j * step) * W;
 			// Height gradient → normal (pad y runs down, world y up).
 			const gx = (H(i + 1, j) - H(i - 1, j)) / h2;
 			const gy = -(H(i, j + 1) - H(i, j - 1)) / h2;
@@ -783,8 +813,5 @@ export function drawnBowGroup(d: { strokes: number[][]; ink: string[]; mirror: b
 			g.push(x, y, z0 - hgt[k] * 0.45, -gx / nl, -gy / nl, -1 / nl, scaleRgb(base, 0.7), 1);
 		}
 	}
-	const grp = g.done(KIND_RIBBON, -3, tie);
-	grp.sid = SID_DRAWN_BOW;
-	grp.front = 0.35;
-	return grp;
+	return g.done(KIND_DECO, -5, origin);
 }

@@ -46,10 +46,12 @@ export type FlowerId =
 
 export type OccasionId = 'love' | 'birthday' | 'thanks' | 'surprise' | 'because';
 
-export type CritterId = 'ladybug' | 'bee' | 'butterfly';
+export type CritterId = 'ladybug' | 'bee' | 'butterfly' | 'snail' | 'dragonfly' | 'firefly';
 
+/** `id: 'custom'` is a hand-drawn friend carried in `custom`; otherwise a preset. */
 export type CritterPlacement = {
-	id: CritterId;
+	id: CritterId | 'custom';
+	custom?: import('./customCritter').CustomCritter;
 };
 
 export type ColorRole =
@@ -157,7 +159,9 @@ export type GiftPayload = {
 	m: string;
 	o: OccasionId;
 	/** Optional so older share links keep working. */
-	c?: CritterId[];
+	c?: string[];
+	/** Hand-drawn friends pool: [name, inks, packed cells, 'c' | 'f']; `c` entries "~0", "~1" point here. */
+	cd?: import('./customCritter').FriendTuple[];
 	/** 'retro' when the sender chose the sprite renderer; omit for 3D. */
 	r?: 'retro';
 	/** 0–100 grid density; omit for the finest (current 3D) default. */

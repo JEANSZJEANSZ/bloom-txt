@@ -1,4 +1,5 @@
 import type { OccasionId } from './types';
+import type { IconName } from './icons';
 
 export type Occasion = {
 	id: OccasionId;
@@ -6,6 +7,8 @@ export type Occasion = {
 	blurb: string;
 	greeting: string;
 	seal: string;
+	/** Drawn icon for the seal; falls back to the text `seal` glyph. */
+	icon?: IconName;
 	hue: string;
 };
 
@@ -16,6 +19,7 @@ export const OCCASIONS: Occasion[] = [
 		blurb: 'A soft, rosy card',
 		greeting: 'for someone I love',
 		seal: '♥',
+		icon: 'heart',
 		hue: '#c45c7a',
 	},
 	{
@@ -24,6 +28,7 @@ export const OCCASIONS: Occasion[] = [
 		blurb: 'Warm gold and cream',
 		greeting: 'happy birthday',
 		seal: '★',
+		icon: 'star',
 		hue: '#c4892a',
 	},
 	{
@@ -32,6 +37,7 @@ export const OCCASIONS: Occasion[] = [
 		blurb: 'A sage little note',
 		greeting: 'thank you',
 		seal: '✿',
+		icon: 'flower',
 		hue: '#4f7a58',
 	},
 	{

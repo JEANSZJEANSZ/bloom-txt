@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { formatTime, songMeta } from '../lib/music';
 	import { mountYouTubeClip, type YtClipHandle } from '../lib/ytPlayer';
@@ -113,7 +114,7 @@
 	</div>
 
 	<div class="label">
-		<span class="note" aria-hidden="true">{failed ? '×' : '♪'}</span>
+		<span class="note" aria-hidden="true"><Icon name={failed ? 'close' : 'note'} size={20} /></span>
 		<div class="words">
 			{#if failed}
 				<p class="title">Soft piano</p>
@@ -135,10 +136,10 @@
 
 	<div class="ctl">
 		<button type="button" class="b" onclick={playPause} disabled={failed || !handle} aria-label={paused || !playing ? 'Play' : 'Pause'}>
-			{paused || !playing ? '▶' : '❚❚'}
+			<Icon name={paused || !playing ? 'play' : 'pause'} size={14} />
 		</button>
 		<button type="button" class="b alt" onclick={() => ontoggle?.()} aria-pressed={muted} aria-label={muted ? 'Sound on' : 'Mute'}>
-			{muted ? '♪̸' : '♪'}
+			<Icon name={muted ? 'sound-off' : 'note'} size={16} />
 		</button>
 		<span class="wave" aria-hidden="true">{failed ? '·'.repeat(lv.length) : wave}</span>
 		<label class="vol">

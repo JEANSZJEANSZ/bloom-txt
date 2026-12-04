@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { PAD_MAX } from '../lib/customFlower';
 	import { compactBow, MAX_BOW_POINTS, MAX_BOW_STROKES, type DrawnBow, type Dress } from '../lib/dress';
@@ -306,7 +307,7 @@
 		<header>
 			<p class="kicker">Sketchbook · draw the bow around the knot</p>
 			<h2 id="bow-title">Draw a <em>bow</em></h2>
-			<button type="button" class="x" onclick={onclose} aria-label="Close">×</button>
+			<button type="button" class="x" onclick={onclose} aria-label="Close"><Icon name="close" /></button>
 		</header>
 		<div class="cols">
 			<div class="pad-col">
@@ -348,7 +349,7 @@
 				<fieldset>
 					<legend>Mirror</legend>
 					<div class="seg">
-						<button type="button" class:on={mirror} onclick={() => (mirror = true)}>Left ↔ right</button>
+						<button type="button" class:on={mirror} onclick={() => (mirror = true)}>Left <Icon name="swap" size={14} /> right</button>
 						<button type="button" class:on={!mirror} onclick={() => (mirror = false)}>Off</button>
 					</div>
 				</fieldset>
@@ -370,7 +371,7 @@
 					</div>
 					<input class="hue" type="range" min="0" max="359" aria-label="Ink hue" bind:value={hue} oninput={() => setInk(hslHex(hue, 0.85, 0.6))} />
 				</fieldset>
-				<button type="button" class="add" onclick={save} disabled={!bow}>Tie it on →</button>
+				<button type="button" class="add" onclick={save} disabled={!bow}>Tie it on <Icon name="arrow-right" /></button>
 			</div>
 		</div>
 	</div>
@@ -558,6 +559,7 @@
 		opacity: 0.6;
 	}
 	.chips {
+		--cp-size: 1.9rem;
 		display: flex;
 		gap: 0.35rem;
 		flex-wrap: wrap;

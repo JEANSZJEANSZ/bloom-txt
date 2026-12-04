@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
+	import type { IconName } from '../lib/icons';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { copyPlainText, downloadPng } from '../lib/export';
 	import { DEFAULT_DETAIL, DEFAULT_STYLE, styleOf } from '../lib/look';
@@ -62,7 +64,7 @@
 	const hasSong = $derived(!!tuneId || !!yt);
 	let ytMeta = $state<{ title: string; artist: string } | null>(null);
 	const songName = $derived(tuneId ? TUNES[tuneId].name : ytMeta?.title || 'Your song');
-	const songGlyph = $derived(tuneId ? TUNES[tuneId].glyph : '▶');
+	const songIcon = $derived<IconName>(tuneId ? (TUNES[tuneId].icon ?? 'note') : 'play');
 	let ytHandle = $state<YtClipHandle | null>(null);
 	const ribbon = $derived(gift?.ribbon ?? DEFAULT_RIBBON);
 	const dress = $derived(gift?.dress);
@@ -420,9 +422,6 @@
 		await downloadPng(stage.getGrid(), gift.letter.note, 'bloom.txt.png', { plain: styleOf(gift.style) === 'retro', bg: gift.bg ?? undefined });
 		status = 'Saved a PNG of the bouquet.';
 	}
-	function jump(el: HTMLElement | undefined) {
-		el?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
-	}
 
 	function onkey(e: KeyboardEvent) {
 		const t = e.target as HTMLElement | null;
@@ -512,13 +511,10 @@
 		field?.destroy();
 	});
 
-	const chapters = $derived([
-		{ n: '01', label: 'seal', on: phase === 'gate' || phase === 'opening', el: undefined },
-		{ n: '02', label: 'bloom', on: phase === 'bloom', el: stageSec },
-		{ n: '03', label: 'letter', on: phase === 'letter', el: letterSec },
-		{ n: '04', label: 'keep', on: phase === 'keep', el: keepSec },
-	]);
-	const reached = $derived({ gate: 0, opening: 0, bloom: 1, letter: 2, keep: 3 }[phase]);
+	// The chapter strip is gone from the page; screen readers still hear where the film is.
+	const chapterLabel = $derived(
+		{ gate: 'Chapter 1 of 4, seal', opening: 'Chapter 1 of 4, seal', bloom: 'Chapter 2 of 4, bloom', letter: 'Chapter 3 of 4, letter', keep: 'Chapter 4 of 4, keep' }[phase],
+	);
 </script>
 
 <svelte:window onkeydown={onkey} onpointermove={onPointerMove} onpointerdown={onPointerDown} />
@@ -538,20 +534,14 @@
 			<p class="kick">error · 404 petals</p>
 			<h2>This bloom wilted</h2>
 			<p>The gift link looks broken or incomplete. Ask them to send it again — or grow a new one.</p>
-			<a href="#/" class="cta">✎ Make a bouquet →</a>
+			<a href="#/" class="cta"><Icon name="pencil" /> Make a bouquet <Icon name="arrow-right" /></a>
 		</section>
 	{:else}
 		<header class="top" class:on={barShown && gateGone} bind:this={topBar}>
 			<a class="mark" href="#/" aria-label="Bloom.txt home">BLOOM<span>.TXT</span></a>
-			<nav class="chapters" aria-label="Chapters">
-				{#each chapters as c, i (c.n)}
-					<button type="button" class:on={c.on} disabled={i > reached || !c.el} onclick={() => jump(c.el)}>
-						<small>{c.n}</small>{c.label}
-					</button>
-				{/each}
-			</nav>
+			<span class="sr-chapter" role="status" aria-live="polite">{chapterLabel}</span>
 			{#if hasSong}
-				<GiftPlayer name={songName} glyph={songGlyph} {song} {muted} failed={songFailed} ontoggle={toggleMute} />
+				<GiftPlayer name={songName} icon={songIcon} {song} {muted} failed={songFailed} ontoggle={toggleMute} />
 			{:else}
 				<span></span>
 			{/if}
@@ -592,10 +582,10 @@
 			<section class="keep" class:shown={keepShown} bind:this={keepSec} aria-label="Keep it">
 				<p class="kick"><span>04</span> keep it</p>
 				<div class="actions">
-					<button type="button" onclick={replay} disabled={sequencing}>↻ Replay the bloom</button>
-					<button type="button" onclick={copyText}>⧉ Copy as text</button>
-					<button type="button" onclick={savePng}>↓ Save PNG</button>
-					<a href="#/" class="cta">✎ Make one back →</a>
+					<button type="button" onclick={replay} disabled={sequencing}><Icon name="refresh" /> Replay the bloom</button>
+					<button type="button" onclick={copyText}><Icon name="copy" /> Copy as text</button>
+					<button type="button" onclick={savePng}><Icon name="download" /> Save PNG</button>
+					<a href="#/" class="cta"><Icon name="pencil" /> Make one back <Icon name="arrow-right" /></a>
 				</div>
 				{#if status}<p class="status" role="status">{status}</p>{/if}
 				<VideoSave {gift} />
@@ -604,7 +594,7 @@
 		</main>
 
 		{#if sequencing && !reduced}
-			<button type="button" class="skip" onclick={skip}>skip ›</button>
+			<button type="button" class="skip" onclick={skip}>skip <Icon name="chevron-right" size={12} /></button>
 		{/if}
 
 		{#if gateMounted}
@@ -624,10 +614,10 @@
 					onclick={open}
 					aria-label="Break the seal and open your letter"
 				></button>
-				<button type="button" class="seal-cta" onclick={open}>✿ Break the seal</button>
+				<button type="button" class="seal-cta" onclick={open}><Icon name="flower" /> Break the seal</button>
 				<p class="hint">
 					{#if fromName}from <b>{fromName}</b> · {/if}tap the seal{#if !reduced} or press space{/if}
-					{#if hasSong}<br /><span class="snd">♪ sound on — a song came with it</span>{/if}
+					{#if hasSong}<br /><span class="snd"><Icon name="note" size={13} /> sound on — a song came with it</span>{/if}
 				</p>
 			</section>
 		{/if}
@@ -864,43 +854,13 @@
 	.mark span {
 		color: var(--pg-accent, #ff5b2e);
 	}
-	.chapters {
-		display: flex;
-		gap: 0.2rem;
-	}
-	.chapters button {
-		font-family: var(--mono);
-		font-size: 0.66rem;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		background: transparent;
-		color: var(--pg-fg-soft, rgba(241, 233, 220, 0.55));
-		border: 1.5px solid transparent;
-		padding: 0.25rem 0.5rem;
-		cursor: pointer;
-		display: flex;
-		gap: 0.35rem;
-		align-items: baseline;
-	}
-	.chapters button small {
-		color: var(--pg-accent, #ff5b2e);
-		font-size: 0.6rem;
-	}
-	.chapters button.on {
-		color: var(--pg-chip-ink, #14110f);
-		background: var(--pg-chip, #f1e9dc);
-		border-color: var(--pg-chip-ink, #14110f);
-		box-shadow: 3px 3px 0 var(--pg-accent, #ff5b2e);
-	}
-	.chapters button.on small {
-		color: var(--pg-accent, #ff5b2e);
-	}
-	.chapters button:disabled {
-		cursor: default;
-		opacity: 0.35;
-	}
-	.chapters button:focus-visible {
-		outline: 2px solid var(--pg-hl, #d7ff3d);
+	.sr-chapter {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 	/* ------------------------------------------------------------- show */
@@ -1099,9 +1059,6 @@
 	}
 
 	@media (max-width: 760px) {
-		.chapters {
-			display: none;
-		}
 		.show {
 			padding-top: 3.6rem;
 		}

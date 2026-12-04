@@ -1,8 +1,8 @@
 /**
  * Move gizmo math (Blender-style translate): X/Y/Z arrows, XY/XZ/YZ plane
- * squares and a free centre handle, drawn over a yaw-only camera.
+ * squares and a free centre handle, drawn over a yaw (plus optional view tilt) camera.
  *
- * The real camera has no pitch, so an axis pointing at the viewer would
+ * At zero tilt the real camera has no pitch, so an axis pointing at the viewer would
  * collapse to a dot. The gizmo is drawn with a small display pitch instead:
  * every axis keeps a visible, draggable direction, and dragging along the
  * drawn arrow moves the flower along that world axis.
@@ -14,7 +14,14 @@ export type V2 = [number, number];
 export type V3 = { x: number; y: number; z: number };
 
 export const GIZMO_PITCH = 0.42;
+
+/** Display pitch for the gizmo: the readable default plus the stage's real tilt. */
+export function gizmoPitch(viewPitch = 0): number {
+	return Math.max(0.12, Math.min(0.97, GIZMO_PITCH + viewPitch));
+}
 export const MOVE_LIMIT = 0.8;
+/** Decorations float freely (like the butterfly), so they roam twice as far as flowers. */
+export const DECO_MOVE_LIMIT = 1.6;
 export const MOVE_SNAP = 0.05;
 const AXES: MoveAxis[] = ['x', 'y', 'z'];
 const PLANES: MovePlane[] = ['xy', 'xz', 'yz'];
@@ -55,15 +62,19 @@ export const PLANE_MIN_OPEN = 0.3;
 /**
  * World offset for a pointer drag (dx, dy in screen px since the drag began).
  */
-export function dragDelta(part: MovePart, dx: number, dy: number, yaw: number, pxX: number, pxY: number, V = axisVectors(yaw, pxX, pxY)): V3 {
+export function dragDelta(part: MovePart, dx: number, dy: number, yaw: number, pxX: number, pxY: number, V?: Record<MoveAxis, V2>, viewPitch = 0): V3 {
+	V ??= axisVectors(yaw, pxX, pxY, gizmoPitch(viewPitch));
 	const d: V2 = [dx, dy];
 	const out = { x: 0, y: 0, z: 0 };
 	if (part === 'free') {
 		const right = dx / pxX;
 		const up = -dy / pxY;
-		out.x = right * Math.cos(yaw);
-		out.z = right * Math.sin(yaw);
-		out.y = up;
+		// Screen right is (cos yaw, 0, sin yaw) at any tilt; screen up leans back
+		// by sin(pitch) when the stage is tilted, so the flower stays under the cursor.
+		const sp = Math.sin(viewPitch);
+		out.x = right * Math.cos(yaw) + (sp ? up * sp * Math.sin(yaw) : 0);
+		out.z = right * Math.sin(yaw) - (sp ? up * sp * Math.cos(yaw) : 0);
+		out.y = up * Math.cos(viewPitch);
 		return out;
 	}
 	if (part.length === 1) {
@@ -82,7 +93,7 @@ export function dragDelta(part: MovePart, dx: number, dy: number, yaw: number, p
 	return out;
 }
 
-export const clampMove = (v: number) => Math.max(-MOVE_LIMIT, Math.min(MOVE_LIMIT, v));
+export const clampMove = (v: number, lim = MOVE_LIMIT) => Math.max(-lim, Math.min(lim, v));
 export const snapMove = (v: number, on: boolean) => (on ? Math.round(v / MOVE_SNAP) * MOVE_SNAP : v);
 
 /** Drawn gizmo: arrow tips and plane squares relative to the centre (px). */

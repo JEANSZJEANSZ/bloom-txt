@@ -10,6 +10,8 @@
 		/** Client coordinates of a flower head, if it is on screen. */
 		headPoint: (index: number) => { x: number; y: number } | null;
 		toggleRotate: () => boolean;
+		/** Back to the fitted view (zoom 1, no pan, level). */
+		resetZoom: () => void;
 		/** Bounding box of the stage area (drop target). */
 		rect: () => DOMRect | null;
 		/** Where the live drop preview currently sits (commit it on drop). */
@@ -32,10 +34,14 @@
 	import { pickDeco, pickFlower, renderBouquet as renderBouquet3d } from '../lib/render';
 	import type { Deco, Dress } from '../lib/dress';
 	import { degOf, gizmoHit, GIZMO_CORE, GIZMO_THIN, qFrom, qStore, ringAngle, ringRotate, snapAngle, trackball, type GizmoAxis, type Quat } from '../lib/rot3';
-	import { axisVectors, clampMove, dragDelta, moveGizmo as buildMoveGizmo, moveHit, moveReadout, snapMove, type MoveAxis, type MoveGizmo, type MovePart } from '../lib/move3';
+	import { axisVectors, clampMove, DECO_MOVE_LIMIT, dragDelta, gizmoPitch, moveGizmo as buildMoveGizmo, moveHit, moveReadout, snapMove, type MoveAxis, type MoveGizmo, type MovePart } from '../lib/move3';
 	import { pickFlowerRetro, renderBouquet as renderBouquetRetro } from '../lib/renderRetro';
 	import type { CritterPlacement, RenderStyle } from '../lib/types';
 	import { emptyGrid } from '../lib/stems';
+	import { clampPan, wheelPixels, zoomAt } from '../lib/stageZoom';
+	import { densityFor } from '../lib/bouquet3d';
+	import { tiltDrag, tiltDrift } from '../lib/tilt';
+	import Icon from './Icon.svelte';
 
 	let {
 		flowers,
@@ -110,6 +116,11 @@
 	let host: HTMLDivElement | undefined;
 	let lastGrid: Grid = emptyGrid();
 	let yaw = pose ?? 0.15;
+	/** View tilt (radians, positive looks down): view-only, never saved. 3D look only. */
+	let pitch = 0;
+	let vPitch = 0;
+	/** Seconds since the last gesture; the tilt drifts home after the shared idle delay. */
+	let tiltIdle = 0;
 	let vel = reduced || pose !== null ? 0 : AUTO_YAW_SPEED;
 	let autoRotate = !reduced && pose === null;
 	let time = 0;
@@ -198,6 +209,19 @@
 	let decoHeads: { cx: number; cy: number; depth: number }[] = [];
 	const blooms = new Map<number, number>();
 	let cursor = $state<'grab' | 'grabbing' | 'pointer' | 'move'>('grab');
+	/** Ctrl/⌘ + wheel zoom (1–4) and the picture's shift in grid cells; both feed the renderers. */
+	let zoom = $state(1);
+	let pan = { x: 0, y: 0 };
+
+	/** True while the view is tilted, so the chip can offer the reset. */
+	let tilted = $state(false);
+	function resetZoom() {
+		zoom = 1;
+		pan = { x: 0, y: 0 };
+		pitch = 0;
+		vPitch = 0;
+		tilted = false;
+	}
 
 	function finishGrow() {
 		growth = 1;
@@ -245,6 +269,7 @@
 		},
 		headPoint,
 		toggleRotate,
+		resetZoom,
 		rect: () => host?.getBoundingClientRect() ?? null,
 		previewT: () => (preview ? { ...pvT } : undefined),
 	};
@@ -265,11 +290,12 @@
 		const right = (c.col - h.cx) * cellWorld;
 		const up = (-(c.row - h.cy) * cellWorld) / 0.55;
 		const k = 0.55;
+		const sp = Math.sin(pitch);
 		pvT = {
 			...pvT,
-			x: clampMove((pvT.x ?? 0) + right * Math.cos(yaw) * k),
-			z: clampMove((pvT.z ?? 0) + right * Math.sin(yaw) * k),
-			y: clampMove((pvT.y ?? 0) + up * k),
+			x: clampMove((pvT.x ?? 0) + (right * Math.cos(yaw) + up * sp * Math.sin(yaw)) * k),
+			z: clampMove((pvT.z ?? 0) + (right * Math.sin(yaw) - up * sp * Math.cos(yaw)) * k),
+			y: clampMove((pvT.y ?? 0) + up * Math.cos(pitch) * k),
 		};
 		const p = { x: canvasLeft + metrics.padX + (h.cx + 0.5) * metrics.charW, y: canvasTop + metrics.padY + (h.cy + 0.5) * metrics.lineHeight };
 		if (!pvPt || Math.abs(pvPt.x - p.x) > 0.5 || Math.abs(pvPt.y - p.y) > 0.5) pvPt = p;
@@ -344,8 +370,9 @@
 				pvT = {};
 			}
 		} else pvFor = null;
-		if (gesture?.kind !== 'spin' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && gesture?.kind !== 'mv') {
+		if (gesture?.kind !== 'spin' && gesture?.kind !== 'pan' && gesture?.kind !== 'move' && gesture?.kind !== 'pinch' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && gesture?.kind !== 'mv') {
 			yaw += vel * dt;
+			({ pitch, vPitch, idle: tiltIdle } = tiltDrift({ pitch, vPitch, idle: tiltIdle }, dt));
 			if (autoRotate && selected < 0 && selectedDeco < 0) {
 				const target = reduced ? SLOW_YAW_SPEED : AUTO_YAW_SPEED;
 				vel += (target - vel) * Math.min(1, dt * 2.2);
@@ -353,7 +380,9 @@
 				vel *= Math.pow(0.9, dt * 60);
 				if (Math.abs(vel) < 0.01) vel = 0;
 			}
-		}
+		} else tiltIdle = 0; // a hand is on the view: never drift under it
+		// Chip shows while tilted (also mid-drag) and hides once the drift reaches level.
+		if ((Math.abs(pitch) > 0.005) !== tilted) tilted = !tilted;
 		size();
 		const ctx = canvas.getContext('2d');
 		if (!ctx || !metrics) return;
@@ -378,6 +407,7 @@
 			growth,
 			complete: growth >= 1,
 			yaw,
+			...(look !== 'retro' && pitch !== 0 ? { pitch } : {}),
 			time,
 			sway: !reduced && !preview && gesture?.kind !== 'move' && gesture?.kind !== 'dmove' && gesture?.kind !== 'rot' && gesture?.kind !== 'mv' && !gizmoOn() && !moveOn(),
 			particles: !reduced,
@@ -389,6 +419,10 @@
 			selectedDeco: selectedDeco >= 0 ? selectedDeco : undefined,
 			holdCamera: !!preview || gesture?.kind === 'move' || gesture?.kind === 'pinch' || gesture?.kind === 'dmove' || gesture?.kind === 'rot' || gesture?.kind === 'mv',
 			bloomIn,
+			zoom,
+			pan,
+			// Zoomed in, the glyph samples spread out: a finer point density keeps petals solid.
+			...(zoom > 1.6 && look !== 'retro' ? { fill: densityFor(cols) / 1.6 } : {}),
 		};
 		const out = look === 'retro' ? renderBouquetRetro(opts) : renderBouquet3d(opts);
 		lastGrid = out.grid;
@@ -418,12 +452,13 @@
 	/* ------------------------------------------------------------ gestures */
 
 	type Gesture =
-		| { kind: 'spin'; lastX: number; lastT: number; moved: boolean; keep?: boolean }
-		| { kind: 'mv'; part: MovePart; index: number; deco: boolean; x0: number; y0: number; yaw: number; pxX: number; pxY: number; t0: FlowerTransform; d0?: Deco }
-		| { kind: 'move'; index: number; x0: number; y0: number; t0: FlowerTransform; yaw: number; moved: boolean }
+		| { kind: 'pan'; lastX: number; lastY: number }
+		| { kind: 'spin'; lastX: number; lastY: number; lastT: number; moved: boolean; keep?: boolean }
+		| { kind: 'mv'; part: MovePart; index: number; deco: boolean; x0: number; y0: number; yaw: number; pitch: number; pxX: number; pxY: number; t0: FlowerTransform; d0?: Deco }
+		| { kind: 'move'; index: number; x0: number; y0: number; t0: FlowerTransform; yaw: number; pitch: number; moved: boolean }
 		| { kind: 'pinch'; index: number; d0: number; last: number }
-		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; moved: boolean }
-		| { kind: 'rot'; part: GizmoAxis | 'ball'; index: number; deco: boolean; x0: number; y0: number; lx: number; ly: number; q0: Quat; q: Quat; yaw: number; t0: FlowerTransform; d0?: Deco };
+		| { kind: 'dmove'; index: number; x0: number; y0: number; d0: Deco; yaw: number; pitch: number; moved: boolean }
+		| { kind: 'rot'; part: GizmoAxis | 'ball'; index: number; deco: boolean; x0: number; y0: number; lx: number; ly: number; q0: Quat; q: Quat; yaw: number; pitch: number; t0: FlowerTransform; d0?: Deco };
 	let gesture: Gesture | null = null;
 	const pointers = new Map<number, { x: number; y: number }>();
 
@@ -453,7 +488,8 @@
 	}
 
 	function onPointerDown(e: PointerEvent) {
-		if (locked || (e.pointerType === 'mouse' && e.button !== 0)) return;
+		const middle = e.pointerType === 'mouse' && e.button === 1;
+		if (locked || (e.pointerType === 'mouse' && e.button !== 0 && !middle)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		host?.setPointerCapture(e.pointerId);
 		if (pointers.size === 2 && selected >= 0) {
@@ -468,17 +504,27 @@
 			advance();
 			return;
 		}
+		// Middle-mouse drag pans a zoomed stage (Space already replays the bloom).
+		if (middle) {
+			e.preventDefault();
+			if (zoom > 1) startPan(e);
+			return;
+		}
 		if (startGizmo(e)) return;
 		if (startMove(e)) return;
+		// Shift + drag pans too: the same gesture for trackpads without a middle button.
+		// Not over the item the move tool is dragging (shift snaps that drag).
+		const onTool = tool === 'move' && ((selected >= 0 && pick(e.clientX, e.clientY) === selected) || (selected < 0 && selectedDeco >= 0 && pickD(e.clientX, e.clientY) === selectedDeco));
+		if (e.shiftKey && zoom > 1 && !onTool) return startPan(e);
 		const spin = (keep: boolean) => {
-			gesture = { kind: 'spin', lastX: e.clientX, lastT: performance.now(), moved: false, keep };
+			gesture = { kind: 'spin', lastX: e.clientX, lastY: e.clientY, lastT: performance.now(), moved: false, keep };
 			cursor = 'grabbing';
 		};
 		const dhit = pickD(e.clientX, e.clientY);
 		if (dhit >= 0 && dress?.deco?.[dhit]) {
 			// Click selects. Only the move tool drags the item itself.
 			if (tool === 'move' && dhit === selectedDeco && selected < 0) {
-				gesture = { kind: 'dmove', index: dhit, x0: e.clientX, y0: e.clientY, d0: { ...dress.deco[dhit] }, yaw, moved: false };
+				gesture = { kind: 'dmove', index: dhit, x0: e.clientX, y0: e.clientY, d0: { ...dress.deco[dhit] }, yaw, pitch, moved: false };
 				vel = 0;
 				cursor = 'move';
 				return;
@@ -489,7 +535,7 @@
 		const hit = pick(e.clientX, e.clientY);
 		if (hit >= 0) {
 			if (tool === 'move' && hit === selected) {
-				gesture = { kind: 'move', index: hit, x0: e.clientX, y0: e.clientY, t0: { ...(flowers[hit]?.t ?? {}) }, yaw, moved: false };
+				gesture = { kind: 'move', index: hit, x0: e.clientX, y0: e.clientY, t0: { ...(flowers[hit]?.t ?? {}) }, yaw, pitch, moved: false };
 				vel = 0;
 				cursor = 'move';
 				return;
@@ -498,6 +544,11 @@
 			return spin(true);
 		}
 		spin(false);
+	}
+
+	function startPan(e: PointerEvent) {
+		gesture = { kind: 'pan', lastX: e.clientX, lastY: e.clientY };
+		cursor = 'grabbing';
 	}
 
 	function clamp(v: number, lo: number, hi: number) {
@@ -515,6 +566,15 @@
 				if (part || mpart) cursor = 'move';
 				else hoverPick(e.clientX, e.clientY);
 			}
+			return;
+		}
+		if (gesture.kind === 'pan') {
+			if (canvas && metrics) {
+				const sx = canvas.getBoundingClientRect().width / metrics.width;
+				pan = clampPan({ x: pan.x + (e.clientX - gesture.lastX) / sx / metrics.charW, y: pan.y + (e.clientY - gesture.lastY) / sx / metrics.lineHeight }, zoom, { cols, rows });
+			}
+			gesture.lastX = e.clientX;
+			gesture.lastY = e.clientY;
 			return;
 		}
 		if (gesture.kind === 'rot') {
@@ -535,13 +595,17 @@
 		}
 		if (gesture.kind === 'spin') {
 			const dx = e.clientX - gesture.lastX;
-			if (Math.abs(dx) > 2) gesture.moved = true;
+			const dy = e.clientY - gesture.lastY;
+			if (Math.abs(dx) > 2 || Math.abs(dy) > 2) gesture.moved = true;
 			const now = performance.now();
 			const dts = Math.max(0.008, (now - gesture.lastT) / 1000);
 			const w = Math.max(200, host?.clientWidth ?? 600);
 			yaw += (dx / w) * Math.PI * 1.4;
 			vel = clamp(((dx / w) * Math.PI * 1.4) / dts, -8, 8);
+			// Vertical drag tips the bouquet (same feel as the gift page); retro has no tilt.
+			if (look !== 'retro') ({ pitch, vPitch } = tiltDrag({ pitch, vPitch }, dy, w, dts));
 			gesture.lastX = e.clientX;
+			gesture.lastY = e.clientY;
 			gesture.lastT = now;
 			return;
 		}
@@ -558,16 +622,16 @@
 			}
 			void dCols;
 			void dRows;
-			const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw);
+			const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw, gesture.pitch);
 			const d = gesture.d0;
 			const snap = e.shiftKey;
 			ondecomove?.(
 				gesture.index,
 				{
 					...d,
-					x: clampMove(snapMove((d.x ?? 0) + dd.x, snap)),
-					z: clampMove(snapMove((d.z ?? 0) + dd.z, snap)),
-					y: clampMove(snapMove((d.y ?? 0) + dd.y, snap)),
+					x: clampMove(snapMove((d.x ?? 0) + dd.x, snap), DECO_MOVE_LIMIT),
+					z: clampMove(snapMove((d.z ?? 0) + dd.z, snap), DECO_MOVE_LIMIT),
+					y: clampMove(snapMove((d.y ?? 0) + dd.y, snap), DECO_MOVE_LIMIT),
 				},
 				'move',
 			);
@@ -587,7 +651,7 @@
 		}
 		void dCols;
 		void dRows;
-		const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw);
+		const dd = bodyDelta(e.clientX - gesture.x0, e.clientY - gesture.y0, gesture.yaw, gesture.pitch);
 		const t = gesture.t0;
 		const snap = e.shiftKey;
 		const next: FlowerTransform = {
@@ -626,6 +690,7 @@
 		}
 		gesture = null;
 		cursor = 'grab';
+		if (g.kind === 'pan') return;
 		if (g.kind === 'mv') {
 			gReadout = '';
 			mDrag = null;
@@ -653,6 +718,16 @@
 
 	let wheelTimer = 0;
 	function onWheel(e: WheelEvent) {
+		// Ctrl/⌘ + wheel (and trackpad pinch, which arrives as ctrl + wheel) zooms the stage, never the page.
+		if (e.ctrlKey || e.metaKey) {
+			e.preventDefault();
+			if (locked || !metrics || !canvas) return;
+			const c = cellAt(e.clientX, e.clientY) ?? { col: cols / 2, row: rows / 2 };
+			const z = zoomAt(zoom, pan, { x: c.col, y: c.row }, wheelPixels(e.deltaY, e.deltaMode), { cols, rows });
+			zoom = z.zoom;
+			pan = z.pan;
+			return;
+		}
 		if (selectedDeco >= 0 && !locked && dress?.deco?.[selectedDeco]) {
 			e.preventDefault();
 			const d = dress.deco[selectedDeco];
@@ -744,7 +819,7 @@
 		} catch {
 			/* not capturable */
 		}
-		gesture = { kind: 'rot', part, index, deco, x0: p.x, y0: p.y, lx: p.x, ly: p.y, q0, q: q0, yaw, t0, d0 };
+		gesture = { kind: 'rot', part, index, deco, x0: p.x, y0: p.y, lx: p.x, ly: p.y, q0, q: q0, yaw, pitch, t0, d0 };
 		vel = 0;
 		gDrag = part;
 		gReadout = part === 'ball' ? 'free 0°' : `${part.toUpperCase()} 0°`;
@@ -757,7 +832,7 @@
 		const p = hostPt(e.clientX, e.clientY);
 		let q: Quat;
 		if (g.part === 'ball') {
-			q = trackball(g.q, p.x - g.lx, p.y - g.ly, giz.r, g.yaw);
+			q = trackball(g.q, p.x - g.lx, p.y - g.ly, giz.r, g.yaw, g.pitch);
 			g.lx = p.x;
 			g.ly = p.y;
 			g.q = q;
@@ -766,7 +841,7 @@
 		} else {
 			const raw = ringAngle(g.part, giz.x, giz.y, giz.r, g.x0, g.y0, p.x, p.y);
 			const a = snapAngle(raw, e.shiftKey);
-			q = ringRotate(g.q0, g.part, a, g.yaw);
+			q = ringRotate(g.q0, g.part, a, g.yaw, g.pitch);
 			gReadout = `${g.part.toUpperCase()} ${degOf(a) > 0 ? '+' : ''}${degOf(a)}°${e.shiftKey ? ' · snap' : ''}`;
 		}
 		const qs = qStore(q);
@@ -784,7 +859,7 @@
 	/* ---------------------------------------------------------- move gizmo */
 
 	/** Move gizmo centre (host px); `mg` is the drawn gizmo (null = hidden). */
-	const mgz = { x: 0, y: 0, yaw: NaN, len: 0 };
+	const mgz = { x: 0, y: 0, yaw: NaN, pitch: NaN, len: 0 };
 	let mg = $state<MoveGizmo | null>(null);
 	let mgEl = $state<SVGSVGElement>();
 	let mHover = $state<MovePart | null>(null);
@@ -798,9 +873,9 @@
 		return { pxX: (sx * (metrics?.charW ?? 8)) / cw, pxY: (sx * (metrics?.lineHeight ?? 16) * 0.55) / cw };
 	}
 	/** Dragging the item body: free in the screen plane, or along the locked axis. */
-	function bodyDelta(dx: number, dy: number, yawAt: number) {
+	function bodyDelta(dx: number, dy: number, yawAt: number, pitchAt: number) {
 		const { pxX, pxY } = pxPerWorld();
-		return dragDelta(axisLock ?? 'free', dx, dy, yawAt, pxX, pxY);
+		return dragDelta(axisLock ?? 'free', dx, dy, yawAt, pxX, pxY, undefined, pitchAt);
 	}
 
 	function placeMove() {
@@ -817,11 +892,13 @@
 		const L = Math.round(Math.max(coarse ? 64 : 52, Math.min(96, W * 0.16)));
 		const g = gesture?.kind === 'mv' ? gesture : null;
 		const yawNow = g ? g.yaw : yaw;
-		if (!mg || Math.abs(yawNow - mgz.yaw) > 0.004 || L !== mgz.len) {
+		const pitchNow = g ? g.pitch : pitch;
+		if (!mg || Math.abs(yawNow - mgz.yaw) > 0.004 || !(Math.abs(pitchNow - mgz.pitch) <= 0.004) || L !== mgz.len) {
 			const { pxX, pxY } = pxPerWorld();
 			mgz.yaw = yawNow;
+			mgz.pitch = pitchNow;
 			mgz.len = L;
-			mg = buildMoveGizmo(axisVectors(yawNow, pxX, pxY), L);
+			mg = buildMoveGizmo(axisVectors(yawNow, pxX, pxY, gizmoPitch(pitchNow)), L);
 		}
 		if (mgEl) {
 			mgEl.style.transform = `translate3d(${mgz.x.toFixed(1)}px, ${mgz.y.toFixed(1)}px, 0)`;
@@ -850,7 +927,7 @@
 			/* not capturable */
 		}
 		const { pxX, pxY } = pxPerWorld();
-		gesture = { kind: 'mv', part, index, deco, x0: e.clientX, y0: e.clientY, yaw, pxX, pxY, t0, d0: d0 ? { ...d0 } : undefined };
+		gesture = { kind: 'mv', part, index, deco, x0: e.clientX, y0: e.clientY, yaw, pitch, pxX, pxY, t0, d0: d0 ? { ...d0 } : undefined };
 		vel = 0;
 		mDrag = part;
 		gReadout = moveReadout(part, { x: 0, y: 0, z: 0 }, false);
@@ -860,12 +937,13 @@
 	}
 
 	function dragMove(g: Extract<Gesture, { kind: 'mv' }>, e: PointerEvent) {
-		const dd = dragDelta(g.part, e.clientX - g.x0, e.clientY - g.y0, g.yaw, g.pxX, g.pxY);
+		const dd = dragDelta(g.part, e.clientX - g.x0, e.clientY - g.y0, g.yaw, g.pxX, g.pxY, undefined, g.pitch);
 		const snap = e.shiftKey;
 		const o = g.deco && g.d0 ? g.d0 : g.t0;
-		const nx = clampMove(snapMove((o.x ?? 0) + dd.x, snap && dd.x !== 0));
-		const ny = clampMove(snapMove((o.y ?? 0) + dd.y, snap && dd.y !== 0));
-		const nz = clampMove(snapMove((o.z ?? 0) + dd.z, snap && dd.z !== 0));
+		const lim = g.deco ? DECO_MOVE_LIMIT : undefined;
+		const nx = clampMove(snapMove((o.x ?? 0) + dd.x, snap && dd.x !== 0), lim);
+		const ny = clampMove(snapMove((o.y ?? 0) + dd.y, snap && dd.y !== 0), lim);
+		const nz = clampMove(snapMove((o.z ?? 0) + dd.z, snap && dd.z !== 0), lim);
 		gReadout = moveReadout(g.part, { x: nx - (o.x ?? 0), y: ny - (o.y ?? 0), z: nz - (o.z ?? 0) }, snap);
 		if (g.deco && g.d0) ondecomove?.(g.index, { ...g.d0, x: nx, y: ny, z: nz }, 'move');
 		else onmove?.(g.index, { ...g.t0, x: nx, y: ny, z: nz }, 'move');
@@ -918,7 +996,7 @@
 	onpointercancel={onPointerUp}
 	role="application"
 	aria-roledescription="bouquet stage"
-	aria-label="Your bouquet. Click a flower to select it, drag to spin. G moves the selected flower, R rotates it, X Y Z lock an axis, scroll resizes it. Press ? for shortcuts."
+	aria-label="Your bouquet. Click a flower to select it, drag to turn and tilt. G moves the selected flower, R rotates it, X Y Z lock an axis, scroll resizes it. Ctrl or Command with scroll zooms; Shift drag or middle-mouse drag pans while zoomed. Press ? for shortcuts."
 >
 	<canvas bind:this={canvas}></canvas>
 	{#if gR}
@@ -969,6 +1047,12 @@
 				<text class="read" y={-mg.length - 26} text-anchor="middle">{gReadout}</text>
 			{/if}
 		</svg>
+	{/if}
+	{#if zoom !== 1 || tilted}
+		<div class="zoom-chip" role="group" aria-label="Stage zoom and tilt">
+			<span>{zoom !== 1 ? `${Math.round(zoom * 100)}%` : 'tilt'}</span>
+			<button type="button" onclick={resetZoom} onpointerdown={(e) => e.stopPropagation()} aria-label="Reset view" title="Reset view"><Icon name="rotate-ccw" size={12} /></button>
+		</div>
 	{/if}
 	{#if preview && pvPt}
 		<div class="drop-at" style:transform="translate3d({pvPt.x.toFixed(1)}px, {pvPt.y.toFixed(1)}px, 0)" aria-hidden="true">
@@ -1112,6 +1196,40 @@
 	.mover .free.hot {
 		fill: rgba(255, 255, 255, 0.3);
 		stroke-dasharray: none;
+	}
+	.zoom-chip {
+		position: absolute;
+		left: 0.8rem;
+		bottom: 0.8rem;
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		padding: 0.15rem 0.2rem 0.15rem 0.55rem;
+		background: var(--s-paper, #f1e9dc);
+		color: var(--s-ink, #14110f);
+		border: 2px solid var(--s-ink, #14110f);
+		box-shadow: 3px 3px 0 var(--s-acid, #d7ff3d);
+		font-family: var(--mono, monospace);
+		font-size: 0.68rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		cursor: default;
+	}
+	.zoom-chip button {
+		display: grid;
+		place-items: center;
+		width: 1.4rem;
+		height: 1.4rem;
+		padding: 0;
+		background: transparent;
+		color: inherit;
+		border: 0;
+		cursor: pointer;
+	}
+	.zoom-chip button:hover,
+	.zoom-chip button:focus-visible {
+		background: var(--s-acid, #d7ff3d);
 	}
 	.drop-at {
 		position: absolute;

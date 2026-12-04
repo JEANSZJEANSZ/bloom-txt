@@ -3,7 +3,7 @@
  * Flowers are handmade ASCII sprites placed in 3D, with rotation, grow-from-stems,
  * critters, and auto-fit framing. Kept as an alternate mode beside the shaded 3D renderer.
  */
-import { crawlAlong, critterFrames, flapFrame, flyerPose } from './critters';
+import { crawlAlong, critterFrames, critterTraits, flapFrame, flyerPose, GLOW_HALO, GLOW_HALO_COLOR, glowLevel } from './critters';
 import { frameCount } from './flowers';
 import { shadeHex, STEM, TERMINAL_BG } from './palette';
 import { buildParticles, buildScene, type BouquetScene, type Particle, type ScenePoint } from './scene';
@@ -56,6 +56,10 @@ export type RenderOptions = {
 	ribbon?: RibbonId;
 	/** Selected flower index (accent tint). */
 	selected?: number;
+	/** Zoom about the grid centre (1 = fitted), applied on top of the fitted / held camera. */
+	zoom?: number;
+	/** Shift of the zoomed picture, in grid cells. */
+	pan?: { x: number; y: number };
 	/** Reuse the last camera (no re-fit while dragging). */
 	holdCamera?: boolean;
 	/** Accepted for API parity with the 3D renderer; sprites pop in. */
@@ -438,12 +442,14 @@ function drawCritters(
 	let flyers = 0;
 
 	for (let i = 0; i < critters.length; i++) {
-		const id = critters[i].id;
-		if (id === 'ladybug') {
+		const cp = critters[i];
+		if (cp.id === 'custom' && !cp.custom) continue;
+		const tr = critterTraits(cp);
+		if (tr.motion === 'crawl') {
 			if (!crawlPool.length) continue;
 			const path = crawlPool[crawlers % crawlPool.length];
 			crawlers += 1;
-			const crawl = animate ? crawlAlong(crawlers, t) : { along: 0.62, sitting: true };
+			const crawl = animate ? crawlAlong(crawlers, t, tr.crawl) : { along: 0.62, sitting: true };
 			const pt = alongPoint(path.pts, crawl.along);
 			const nlen = Math.hypot(pt.dx, pt.dz) || 1;
 			let x = pt.x + (-pt.dz / nlen) * 0.07;
@@ -459,17 +465,17 @@ function drawCritters(
 			const pr = project(r.x, r.y, r.z, cam);
 			if (!pr) continue;
 			const light = depthLight(pr.depth, near, far) * (0.65 + 0.35 * intro);
-			const frame = critterFrames(id)[flapFrame(id, t, i, crawl.sitting || !animate)];
+			const frame = critterFrames(cp)[flapFrame(cp, t, i, crawl.sitting || !animate)];
 			for (const g of frame) {
 				plot(grid, depths, cols, rows, pr.cx + g.dx * fat, pr.cy + g.dy * fat, pr.depth + 0.02, g.ch, shadeHex(g.color, light), 'critter', fat);
 			}
 			continue;
 		}
 
-		const kind = id === 'butterfly' ? 'butterfly' : 'bee';
+		const fp = tr.fly!;
 		const fi = flyers;
 		flyers += 1;
-		const pos = flyerPose(kind, fi, t);
+		const pos = flyerPose(fp, fi, t);
 		const start = {
 			x: pos.x * 1.75 + (fi % 2 ? 0.45 : -0.45),
 			y: pos.y + 1.1,
@@ -479,10 +485,10 @@ function drawCritters(
 		const y = start.y + (pos.y - start.y) * fly;
 		const z = start.z + (pos.z - start.z) * fly;
 		if (animate && fly > 0.12) {
-			const trailN = kind === 'bee' ? 6 : 4;
-			const trailColor = kind === 'bee' ? '#e8d48a' : '#d8b8ff';
+			const trailN = fp.trail - 1;
+			const trailColor = fp.trailColor;
 			for (let k = trailN; k >= 1; k--) {
-				const past = flyerPose(kind, fi, t - k * 0.05);
+				const past = flyerPose(fp, fi, t - k * 0.05);
 				const px = start.x + (past.x - start.x) * fly;
 				const py = start.y + (past.y - start.y) * fly;
 				const pz = start.z + (past.z - start.z) * fly;
@@ -506,9 +512,16 @@ function drawCritters(
 		const pr = project(x, y, z, cam);
 		if (!pr) continue;
 		const light = depthLight(pr.depth, near, far);
-		const frame = critterFrames(id)[animate ? flapFrame(id, t, i) : 0];
+		const frame = critterFrames(cp)[animate ? flapFrame(cp, t, i) : 0];
+		// Glowing friends pulse (steady when motion is off): brighter body plus a faint halo.
+		const glow = tr.glow ? glowLevel(t, i, animate) : -1;
+		const lit = glow >= 0 ? 0.55 + 0.75 * glow : 1;
+		if (glow > 0.3) {
+			const hc = shadeHex(GLOW_HALO_COLOR, light * (0.2 + 0.45 * glow));
+			for (const h of GLOW_HALO) plot(grid, depths, cols, rows, pr.cx + h.dx * fat, pr.cy + h.dy * fat, pr.depth + 0.01, h.ch, hc, 'critter', fat);
+		}
 		for (const g of frame) {
-			plot(grid, depths, cols, rows, pr.cx + g.dx * fat, pr.cy + g.dy * fat, pr.depth + 0.04, g.ch, shadeHex(g.color, light), 'critter', fat);
+			plot(grid, depths, cols, rows, pr.cx + g.dx * fat, pr.cy + g.dy * fat, pr.depth + 0.04, g.ch, shadeHex(g.color, light * lit), 'critter', fat);
 		}
 	}
 }
@@ -558,7 +571,7 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 		: scene.points;
 	const camKey = `${cols}x${rows}|${opts.focus ? 'f' : ''}`;
 	const held = opts.holdCamera ? heldRetroCams.get(camKey) : undefined;
-	const cam =
+	const baseCam =
 		held ??
 		fitCamera(
 			camPoints.length ? camPoints : scene.points,
@@ -567,7 +580,18 @@ export function renderBouquet(opts: RenderOptions): RenderResult {
 			opts.focus ? 0 : critters.length ? 0.16 : 0,
 			!!opts.focus,
 		);
-	if (!opts.holdCamera) heldRetroCams.set(camKey, cam);
+	if (!opts.holdCamera) heldRetroCams.set(camKey, baseCam);
+	// Stage zoom / pan sit on top of the cached camera, so a held camera keeps working.
+	const zoom = opts.zoom && opts.zoom > 0 ? opts.zoom : 1;
+	const cam =
+		zoom === 1 && !opts.pan
+			? baseCam
+			: {
+					...baseCam,
+					scale: baseCam.scale * zoom,
+					originX: cols / 2 + (baseCam.originX - cols / 2) * zoom + (opts.pan?.x ?? 0),
+					originY: rows / 2 + (baseCam.originY - rows / 2) * zoom + (opts.pan?.y ?? 0),
+				};
 	// Original sprites were authored so one glyph ≈ one cell at ~85 columns.
 	// At finer grids, stamp each glyph as a block so the art stays solid.
 	const fat = Math.max(1, Math.round(cam.scale * 0.05 * (CAM_FOCAL / cam.camZ)));

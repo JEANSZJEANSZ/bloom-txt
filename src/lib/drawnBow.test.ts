@@ -83,3 +83,30 @@ describe('drawn bow', () => {
 		expect(Math.abs(meanR - 23)).toBeLessThan(8); // centred on the knot
 	});
 });
+
+/** FNV-1a over the raw float bits of a group's positions and normals. */
+function fnv(g: { pos: Float32Array; nor: Float32Array }): string {
+	let h = 0x811c9dc5;
+	for (const arr of [g.pos, g.nor]) {
+		for (const u of new Uint32Array(arr.buffer, arr.byteOffset, arr.length)) {
+			h ^= u;
+			h = Math.imul(h, 0x01000193) >>> 0;
+		}
+	}
+	return h.toString(16);
+}
+
+describe('drawn bow geometry (pinned across the drawnPuffGroup refactor)', () => {
+	it('is byte-for-byte what it was', () => {
+		const out: string[] = [];
+		for (const mirror of [false, true]) {
+			for (const d of [60, 120, 200]) {
+				const drawn = compactBow([blob()], ['3fa9ff'], mirror)!;
+				const s = buildScene3(flowers, densityFor(d), undefined, { bow: 'drawn', drawn });
+				const g = s.groups.find((x) => x.sid === SID_DRAWN_BOW)!;
+				out.push(`${mirror}/${d}:${g.pos.length}:${fnv(g)}`);
+			}
+		}
+		expect(out).toEqual(['false/60:792:e13e9931', 'false/120:894:3703bf05', 'false/200:2448:e6a79296', 'true/60:804:11ccf529', 'true/120:906:4a7118b6', 'true/200:2496:d6495245']);
+	});
+});

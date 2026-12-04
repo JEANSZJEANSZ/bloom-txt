@@ -3,12 +3,14 @@
  * its own surface id (2000 + index) so it shades, resolves and can be picked
  * on the stage just like a flower.
  */
-import { GroupBuilder, hexToInt, KIND_DECO, scaleRgb, tube, type Group, type Scene3, type V3 } from './bouquet3d';
-import { DECO_META, type Deco, type DecoId } from './dress';
+import { drawnPuffGroup, GroupBuilder, hexToInt, KIND_DECO, scaleRgb, tube, type Group, type Scene3, type V3 } from './bouquet3d';
+import { DECO_META, type Deco, type DecoId, type DrawnDeco } from './dress';
 import { mulberry32 } from './rng';
 import { qFrom, qMat } from './rot3';
 
 export const DECO_SID = 2000;
+/** Half-size of a hand-drawn decoration's pad (world units, at scale 1). */
+export const DECO_PUFF_W = 0.1;
 const TAU = Math.PI * 2;
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 
@@ -51,6 +53,10 @@ export function decoHome(scene: Scene3, id: DecoId, nth: number): V3 {
 		case 'heart':
 			p = { x: -0.06, y: t.y - 0.07, z: R + 0.035 };
 			break;
+		case 'mine':
+			// In front of the dome, loose: no string to anything.
+			p = { x: 0.02, y: c.y - rv * 0.05, z: rh + 0.1 };
+			break;
 		case 'star':
 		default:
 			p = { x: 0.05, y: t.y - 0.1, z: R + 0.035 };
@@ -81,6 +87,32 @@ function thread(g: GroupBuilder, a: V3, b: V3, sp: number, rgb: number) {
 		const t = i / n;
 		g.push(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, 0, 0, 1, rgb, 1);
 	}
+}
+
+/**
+ * A small loose loop of cord (a ring plus a short dangling tail) so a tag or
+ * charm reads as hung on something, while staying free of the bouquet.
+ * Everything is built from item-local points, in the plane spanned by `u` and up.
+ */
+function cordLoop(g: GroupBuilder, at: V3, u: V3, r: number, sp: number, rgb: number) {
+	const N = 14;
+	const pt = (a: number, rr: number, cx: number, cy: number): V3 => ({
+		x: at.x + u.x * (cx + Math.cos(a) * rr),
+		y: at.y + cy + Math.sin(a) * rr,
+		z: at.z + u.z * (cx + Math.cos(a) * rr),
+	});
+	let prev = pt(-Math.PI / 2, r, 0, r);
+	for (let i = 1; i <= N; i++) {
+		const cur = pt(-Math.PI / 2 + (i / N) * TAU, r, 0, r);
+		thread(g, prev, cur, sp, rgb);
+		prev = cur;
+	}
+	// A short tail trailing off the top of the loop.
+	const top = pt(Math.PI / 2, r, 0, r);
+	const mid: V3 = { x: top.x + u.x * r * 0.9, y: top.y + r * 0.7, z: top.z + u.z * r * 0.9 };
+	const end: V3 = { x: mid.x + u.x * r * 0.5, y: mid.y - r * 0.2, z: mid.z + u.z * r * 0.5 };
+	thread(g, top, mid, sp, rgb);
+	thread(g, mid, end, sp, rgb);
 }
 
 /** A flat 2D shape extruded a little, facing +z, with a soft bulge for shading. */
@@ -120,12 +152,11 @@ function starIn(x: number, y: number): boolean {
 	return r <= lim;
 }
 
-export function buildDecos(scene: Scene3, decos: Deco[], sp: number): DecoBuild {
+export function buildDecos(scene: Scene3, decos: Deco[], sp: number, pool: DrawnDeco[] = []): DecoBuild {
 	const groups: Group[] = [];
 	const overlays: DecoOverlay[] = [];
 	const homes: V3[] = [];
 	const seen = new Map<DecoId, number>();
-	const knot: V3 = { x: 0, y: scene.tie.y, z: scene.band + 0.02 };
 	decos.forEach((d, index) => {
 		const nth = seen.get(d.id) ?? 0;
 		seen.set(d.id, nth + 1);
@@ -192,7 +223,8 @@ export function buildDecos(scene: Scene3, decos: Deco[], sp: number): DecoBuild 
 					}
 				}
 				const holeAt = { x: o.x + -w * 0.72 * cyw, y: o.y, z: o.z + w * 0.72 * syw };
-				thread(g, knot, holeAt, sp, 0x8a6a4a);
+				// A short loop through the hole; the tag floats free of the bouquet.
+				cordLoop(g, holeAt, { x: cyw, y: 0, z: -syw }, 0.02 * s, sp, 0x8a6a4a);
 				overlays.push({
 					kind: 'text',
 					index,
@@ -277,8 +309,17 @@ export function buildDecos(scene: Scene3, decos: Deco[], sp: number): DecoBuild 
 			case 'star': {
 				const size = 0.032 * s;
 				const top: V3 = { x: o.x, y: o.y + size * 0.95, z: o.z };
-				thread(g, knot, top, sp, 0xd9c9a3);
+				cordLoop(g, top, { x: 1, y: 0, z: 0 }, size * 0.5, sp, 0xd9c9a3);
 				charm(g, o, size, sp, rgb, d.id === 'heart' ? heartIn : starIn);
+				break;
+			}
+			case 'mine': {
+				const art = pool[d.art ?? -1];
+				if (!art) break;
+				// The shared puff builder makes the pillow; its points are poured into g.
+				const pg = drawnPuffGroup(art, o, DECO_PUFF_W * s, ssp);
+				if (!pg) break;
+				for (let k = 0; k < pg.pos.length; k += 3) g.push(pg.pos[k], pg.pos[k + 1], pg.pos[k + 2], pg.nor[k], pg.nor[k + 1], pg.nor[k + 2], pg.rgb[k / 3], 1);
 				break;
 			}
 		}

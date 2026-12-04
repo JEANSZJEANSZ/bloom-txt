@@ -100,9 +100,17 @@ export function qFromInts(a: unknown[]): QStore | undefined {
  * Convert one of those axes to world space for a stage turned by `yaw`
  * (same convention as the renderer: view.x = x·cos + z·sin, view.z = −x·sin + z·cos).
  */
-export function viewAxis(axis: GizmoAxis, yaw: number): V3 {
+export function viewAxis(axis: GizmoAxis, yaw: number, pitch = 0): V3 {
 	const c = Math.cos(yaw);
 	const s = Math.sin(yaw);
+	if (pitch) {
+		// Tilted stage: undo the renderer's pitch (about the view x axis), then the yaw.
+		const cp = Math.cos(pitch);
+		const sp = Math.sin(pitch);
+		const [a, b, d] = axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+		const vz = -b * sp + d * cp;
+		return { x: a * c - vz * s, y: b * cp + d * sp, z: a * s + vz * c };
+	}
 	if (axis === 'x') return { x: c, y: 0, z: s };
 	if (axis === 'y') return { x: 0, y: 1, z: 0 };
 	return { x: -s, y: 0, z: c };
@@ -132,16 +140,16 @@ export function ringAngle(axis: GizmoAxis, cx: number, cy: number, r: number, x0
 }
 
 /** Free trackball: horizontal drag turns around view-Y, vertical around view-X. */
-export function trackball(q0: Quat, dx: number, dy: number, r: number, yaw: number): Quat {
+export function trackball(q0: Quat, dx: number, dy: number, r: number, yaw: number, pitch = 0): Quat {
 	const k = 1 / Math.max(8, r);
-	const ay = qAxis(viewAxis('y', yaw), dx * k);
-	const ax = qAxis(viewAxis('x', yaw), dy * k);
+	const ay = qAxis(viewAxis('y', yaw, pitch), dx * k);
+	const ax = qAxis(viewAxis('x', yaw, pitch), dy * k);
 	return qNorm(qMul(qMul(ax, ay), q0));
 }
 
 /** Apply a ring drag of `angle` around view axis to the starting rotation. */
-export function ringRotate(q0: Quat, axis: GizmoAxis, angle: number, yaw: number): Quat {
-	return qNorm(qMul(qAxis(viewAxis(axis, yaw), angle), q0));
+export function ringRotate(q0: Quat, axis: GizmoAxis, angle: number, yaw: number, pitch = 0): Quat {
+	return qNorm(qMul(qAxis(viewAxis(axis, yaw, pitch), angle), q0));
 }
 
 /**

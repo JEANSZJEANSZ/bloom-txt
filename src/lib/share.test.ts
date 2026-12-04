@@ -8,7 +8,11 @@ import { TUNES, TUNE_IDS, cleanClip, clipError, decodeMusic, encodeMusic, format
 import { DEFAULT_RIBBON } from './ribbon';
 import { decodeGift, encodeGift, fromPayload, giftsEqual, parseRoute, toPayload } from './share';
 import { surpriseBouquet } from './surprise';
-import type { Gift } from './types';
+import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
+import { CRITTER_IDS } from './critters';
+import { friendKey, presetFriend } from './customCritter';
+import legacyToken from './legacyToken.json';
+import { LIMITS, type Gift } from './types';
 
 describe('share encoding', () => {
 	it('round-trips a sample gift exactly', () => {
@@ -702,5 +706,74 @@ describe('YouTube song naming', () => {
 		expect(songMeta('Clair de Lune', 'Claude Debussy - Topic')).toEqual({ title: 'Clair de Lune', artist: 'Claude Debussy' });
 		expect(songMeta('Blinding Lights (Lyrics)', 'TheWeekndVEVO')).toEqual({ title: 'Blinding Lights', artist: 'TheWeeknd' });
 		expect(cleanSongTitle('Song Name - Lyrics #shorts')).toBe('Song Name');
+	});
+});
+
+describe('little friends in links', () => {
+	const rawPayload = (g: Gift) => JSON.parse(decompressFromEncodedURIComponent(encodeGift(g)));
+	const withPayload = (g: Gift, edit: (p: Record<string, unknown>) => void) => {
+		const p = rawPayload(g);
+		edit(p);
+		return decodeGift(compressToEncodedURIComponent(JSON.stringify(p)))!;
+	};
+
+	it('round-trips every preset', () => {
+		for (const id of CRITTER_IDS) {
+			const gift: Gift = { ...sampleGift(), critters: [{ id }] };
+			expect(decodeGift(encodeGift(gift))!.critters).toEqual([{ id }]);
+		}
+	});
+
+	it('round-trips a drawn friend through the pool', () => {
+		const bird = presetFriend('bird');
+		const bug = presetFriend('bug');
+		const gift: Gift = {
+			...sampleGift(),
+			critters: [{ id: 'custom', custom: bird }, { id: 'bee' }, { id: 'custom', custom: bug }, { id: 'custom', custom: bird }],
+		};
+		const p = rawPayload(gift);
+		expect(p.c).toEqual(['~0', 'bee', '~1', '~0']);
+		expect(p.cd).toHaveLength(2);
+		const back = decodeGift(encodeGift(gift))!;
+		expect(back.critters).toEqual(gift.critters);
+		expect(giftsEqual(gift, back)).toBe(true);
+	});
+
+	it('prunes unused pool entries and re-indexes', () => {
+		const gift = withPayload({ ...sampleGift(), critters: [{ id: 'custom', custom: presetFriend('fish') }] }, (p) => {
+			p.cd = [(p.cd as unknown[])[0], (p.cd as unknown[])[0]];
+			p.c = ['~1'];
+		});
+		expect(gift.critters).toHaveLength(1);
+		const p = rawPayload(gift);
+		expect(p.c).toEqual(['~0']);
+		expect(p.cd).toHaveLength(1);
+		const none = decodeGift(encodeGift({ ...gift, critters: [{ id: 'bee' }] }))!;
+		expect(rawPayload(none).cd).toBeUndefined();
+	});
+
+	it('drops unknown ids and invalid pool references', () => {
+		const back = withPayload({ ...sampleGift(), critters: [{ id: 'bee' }, { id: 'custom', custom: presetFriend('ghost') }] }, (p) => {
+			p.c = ['bee', 'dodo', '~0', '~5', '~x', 'ladybug'];
+		});
+		expect(back.critters.map((c) => c.id)).toEqual(['bee', 'custom', 'ladybug']);
+		const junk = withPayload(sampleGift(), (p) => {
+			p.cd = [['x', ['zzzzzz'], '!!', 'f'], 7, null];
+			p.c = ['~0', '~1', '~2'];
+		});
+		expect(junk.critters).toEqual([]);
+	});
+
+	it('still enforces the critter cap with drawn friends, and two designs', () => {
+		const d = (k: 'bug' | 'bird' | 'fish') => ({ id: 'custom' as const, custom: presetFriend(k) });
+		const many: Gift = { ...sampleGift(), critters: Array.from({ length: 9 }, () => d('bug')) };
+		expect(decodeGift(encodeGift(many))!.critters).toHaveLength(LIMITS.critters);
+		const three: Gift = { ...sampleGift(), critters: [d('bug'), d('bird'), d('fish')] };
+		const back = decodeGift(encodeGift(three))!;
+		expect(back.critters.map((c) => friendKey(c.custom!))).toEqual([friendKey(presetFriend('bug')), friendKey(presetFriend('bird'))]);
+	});
+
+	it('keeps the legacy token byte-identical', () => {
+		expect(encodeGift(decodeGift(legacyToken.token)!)).toBe(legacyToken.token);
 	});
 });
